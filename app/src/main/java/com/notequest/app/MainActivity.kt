@@ -832,10 +832,22 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
   SettingsCard("Model selection"){
    listOf("Auto","Last successful","Manual").forEach{option->Row(Modifier.fillMaxWidth().clickable{onStrategy(option)},verticalAlignment=Alignment.CenterVertically){RadioButton(strategy==option,{onStrategy(option)},colors=RadioButtonDefaults.colors(selectedColor=Yellow));Column{Text(option,color=White,fontWeight=FontWeight.SemiBold);Text(when(option){"Auto"->"Use available models and remember successful choices by task.";"Last successful"->"Prefer the last model that completed each task.";"Manual"->"Prefer your selected model, with a fallback if unavailable.";else->""},fontSize=10.sp,color=Muted)}}}
    if(strategy=="Manual"){
-    OutlinedTextField(search,onSearch,Modifier.fillMaxWidth(),placeholder={Text("Search available models")},singleLine=true,leadingIcon={Icon(Icons.Default.Search,null)})
-    if(models.isEmpty())Text("Save your API key and select Find models to load compatible models.",fontSize=11.sp,color=Muted)
-    else Column(Modifier.heightIn(max=230.dp).verticalScroll(rememberScrollState())){
-     models.filter{it.contains(search,true)}.forEach{m->Row(Modifier.fillMaxWidth().clickable{onModel(m)},verticalAlignment=Alignment.CenterVertically){RadioButton(selectedModel==m,{onModel(m)},colors=RadioButtonDefaults.colors(selectedColor=Yellow));Text(m,color=White,fontSize=12.sp)}}}
+    OutlinedTextField(
+     search,onSearch,Modifier.fillMaxWidth(),
+     placeholder={Text("Search available models")},singleLine=true,
+     leadingIcon={Icon(Icons.Default.Search,null)}
+    )
+    if(models.isEmpty()){
+     Text("Save your API key and select Find models to load compatible models.",fontSize=11.sp,color=Muted)
+    }else{
+     Column(Modifier.heightIn(max=230.dp).verticalScroll(rememberScrollState())){
+      models.filter{it.contains(search,true)}.forEach{modelName->
+       Row(Modifier.fillMaxWidth().clickable{onModel(modelName)},verticalAlignment=Alignment.CenterVertically){
+        RadioButton(selectedModel==modelName,{onModel(modelName)},colors=RadioButtonDefaults.colors(selectedColor=Yellow))
+        Text(modelName,color=White,fontSize=12.sp)
+       }
+      }
+     }
     }
    }else{
     Text("The model list is hidden. Select Manual to choose a specific model.",fontSize=11.sp,color=Muted)
