@@ -114,6 +114,10 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  var apiStatus by remember{mutableStateOf("Add your Gemini API key to connect AI.")}
  var busy by remember{mutableStateOf(false)}
  var processing by remember{mutableStateOf(false)}
+ var showPhotoQueue by remember{mutableStateOf(false)}
+ var photoQueue by remember{mutableStateOf<List<Uri>>(emptyList())}
+ var pendingCaptureUri by remember{mutableStateOf<Uri?>(null)}
+ val cameraTempFiles=remember{mutableStateMapOf<String,File>()}
  var processStage by remember{mutableStateOf("Preparing")}
  var processMessage by remember{mutableStateOf("")}
  var processProgress by remember{mutableFloatStateOf(0f)}
@@ -133,41 +137,96 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val currentDay=LocalDate.now(ZoneId.of("Asia/Colombo")).toString()
  val notes by remember(selectedCollectionId){dao.observeNotes(selectedCollectionId)}.collectAsState(initial=emptyList())
 
- val photoPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)){uris:List<Uri>->
-  if(uris.isNotEmpty()&&selectedCollection!=null){
-   scope.launch{
-    processing=true;processStage="Image reading";processMessage="Preparing selected pages";processProgress=0.03f;processPage=0;processTotal=uris.size
-    val result=GeminiClient(vault.read(),router).readImageUris(activity,uris){done,total,message->
-     processPage=done;processTotal=total;processMessage=message
+ val galleryPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)){uris:List<Uri>->
+  if(uris.isNotEmpty()){
+   photoQueue=(photoQueue+uris).distinct().take(12)
+   if(photoQueue.size>=12)toast="Maximum of 12 photos per note."
+  }
+ }
+ val cameraCapture=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){success->
+  val uri=pendingCaptureUri
+  pendingCaptureUri=null
+  if(uri!=null){
+   if(success){
+    if(photoQueue.size<12)photoQueue=(photoQueue+uri).distinct()
+    else{cameraTempFiles.remove(uri.toString())?.delete();toast="Maximum of 12 photos per note."}
+   }else cameraTempFiles.remove(uri.toString())?.delete()
+  }
+ }
+ fun cleanupCameraPhotos(uris:List<Uri>){
+  uris.forEach{uri->cameraTempFiles.remove(uri.toString())?.delete()}
+ }
+ fun cancelPhotoQueue(){
+  cleanupCameraPhotos(photoQueue)
+  pendingCaptureUri?.let{cameraTempFiles.remove(it.toString())?.delete()}
+  pendingCaptureUri=null
+  photoQueue=emptyList()
+  showPhotoQueue=false
+ }
+ fun openCameraForQueue(){
+  try{
+   val dir=File(activity.cacheDir,"notequest-camera")
+   if(!dir.exists())dir.mkdirs()
+   val file=File.createTempFile("notequest_photo_",".jpg",dir)
+   val uri=FileProvider.getUriForFile(activity,"${activity.packageName}.fileprovider",file)
+   cameraTempFiles[uri.toString()]=file
+   pendingCaptureUri=uri
+   cameraCapture.launch(uri)
+  }catch(error:Exception){
+   toast="Could not open the camera: ${error.message?: "Camera unavailable"}"
+  }
+ }
+ fun startPhotoProcessing(uris:List<Uri>){
+  if(uris.isEmpty()){toast="Add at least one photo first.";showPhotoQueue=true;return}
+  val collection=selectedCollection
+  if(collection==null){toast="Choose a collection first.";return}
+  scope.launch{
+   processing=true
+   processStage="Image reading";processMessage="Preparing selected pages"
+   processProgress=0.03f;processPage=0;processTotal=uris.size
+   try{
+    val client=GeminiClient(vault.read(),router)
+    val result=client.readImageUris(activity,uris){done,total,message->
+     processPage=done;processTotal=total
+     processMessage=message
      processProgress=0.05f+(done.toFloat()/total.coerceAtLeast(1))*0.55f
      if(done>=total){processStage="AI analysis";processMessage="Organizing extracted text";processProgress=0.68f}
     }
-    if(result.isSuccess){
-     val pair=result.getOrThrow()
-     processStage="Saving notes";processMessage="Saving original extraction and complete study notes";processProgress=0.84f
-     val noteId=dao.addNote(StudyNote(collectionId=selectedCollection.id,title=pair.second.title,rawText=pair.first,fullText=pair.second.fullNote,summary=pair.second.summary,pageCount=uris.size,analysisComplete=pair.second.analysisCompleted))
-     if(!pair.second.analysisCompleted){
-      toast="Raw text saved. AI organization can be retried when online."
-      processStage="Saved raw text";processMessage="Original extraction is safe on this device";processProgress=1f
+    val pair=result.getOrElse{throw it}
+    processStage="Saving notes";processMessage="Saving original extraction and complete study notes";processProgress=0.84f
+    val noteId=dao.addNote(StudyNote(
+     collectionId=collection.id,title=pair.second.title,rawText=pair.first,
+     fullText=pair.second.fullNote,summary=pair.second.summary,pageCount=uris.size,
+     analysisComplete=pair.second.analysisCompleted
+    ))
+    var addedQuestions=0
+    if(pair.second.analysisCompleted){
+     processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
+     val bankResult=client.generateQuestions(collection.id,noteId,pair.second.fullNote)
+     if(bankResult.isSuccess){
+      val existing=dao.getQuestions(collection.id)
+      val bank=bankResult.getOrThrow().map{q->
+       StudyQuestion(collectionId=collection.id,noteId=noteId,prompt=q.prompt,
+        choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,
+        explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,
+        difficulty=q.difficulty,type=q.type)
+      }.filter{candidate->existing.none{QuestionSelector.isSimilarQuestion(candidate.prompt,it.prompt)}}
+      if(bank.isNotEmpty()){dao.addQuestions(bank);addedQuestions=bank.size}
+      if(bank.isEmpty())QuestionBankWorker.schedule(activity,collection.id,noteId)
      }else{
-      processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
-      val bankResult=GeminiClient(vault.read(),router).generateQuestions(selectedCollection.id,noteId,pair.second.fullNote)
-      if(bankResult.isSuccess){
-      val existing=dao.getQuestions(selectedCollection.id)
-      val bank=bankResult.getOrThrow().map{q->StudyQuestion(collectionId=selectedCollection.id,noteId=noteId,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,difficulty=q.difficulty,type=q.type)}
-       .filter{candidate->existing.none{QuestionSelector.isSimilarQuestion(candidate.prompt,it.prompt)}}
-      if(bank.isNotEmpty())dao.addQuestions(bank) else QuestionBankWorker.schedule(activity,selectedCollection.id,noteId)
-      toast="Notes saved. " + bank.size + " questions added."
-      }else{
-       QuestionBankWorker.schedule(activity,selectedCollection.id,noteId)
-       toast="Notes saved. Question generation will retry when internet is available."
-      }
-      processStage="Completed";processMessage="Your notes are saved on this device";processProgress=1f
+      QuestionBankWorker.schedule(activity,collection.id,noteId)
      }
-    }else{
-     processStage="Could not complete";processMessage=result.exceptionOrNull()?.message?:"Image processing failed"
-     toast="Processing failed: "+processMessage
     }
+    cleanupCameraPhotos(uris)
+    photoQueue=emptyList()
+    processStage="Completed";processMessage="Your notes and question bank are saved on this device"
+    processProgress=1f
+    toast=if(pair.second.analysisCompleted) "Notes saved. $addedQuestions questions added." else "Raw text saved. AI organization can be retried."
+   }catch(error:Exception){
+    processStage="Could not complete"
+    processMessage=error.message?: "An unexpected error occurred while processing the photos."
+    toast="Photo processing failed: "+processMessage
+   }finally{
     processing=false
    }
   }
