@@ -492,7 +492,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       val id=dao.addCollection(StudyCollection(name=cleanName))
       selectedCollectionId=id;selectedNoteId=0L;newCollection="";page="Collection"
       editingQuestionTypes=StudyCollection(id=id,name=cleanName)
-      openPhotoAfterTypes=false
+      openPhotoAfterTypes=true
      }},{c->selectedCollectionId=c.id;page="Collection"},{c->scope.launch{
       db.withTransaction{dao.deleteSessionsForCollection(c.id);dao.deleteDailyPacksForCollection(c.id);dao.deleteQuestionsForCollection(c.id);dao.deleteNotesForCollection(c.id);dao.deleteCollection(c.id)}
       if(selectedCollectionId==c.id)selectedCollectionId=0L
