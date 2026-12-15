@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.*
 import androidx.room.withTransaction
+import androidx.work.WorkManager
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
@@ -131,7 +132,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      }
     }else{
      processStage="Could not complete";processMessage=result.exceptionOrNull()?.message?:"Image processing failed"
-     toast="Processing failed. Your photos remain in your gallery."
+     toast="Processing failed: "+processMessage
     }
     processing=false
    }
@@ -237,7 +238,12 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    AnimatedContent(page,transitionSpec={fadeIn(tween(180)) togetherWith fadeOut(tween(100))},label="main_screen"){screen->
     when(screen){
      "Home"->HomeScreen(collections,noteCount,questionCountTotal,completed.size,{page="Chats"},{page="Quiz"})
-     "Chats"->ChatsScreen(collections,newCollection,{newCollection=it},{name->scope.launch{val id=dao.addCollection(StudyCollection(name=name.trim()));selectedCollectionId=id;newCollection="";page="Collection"}},{c->selectedCollectionId=c.id;page="Collection"})
+     "Chats"->ChatsScreen(collections,newCollection,{newCollection=it},{name->scope.launch{val id=dao.addCollection(StudyCollection(name=name.trim()));selectedCollectionId=id;newCollection="";page="Collection"}},{c->selectedCollectionId=c.id;page="Collection"},{c->scope.launch{
+      db.withTransaction{dao.deleteSessionsForCollection(c.id);dao.deleteQuestionsForCollection(c.id);dao.deleteNotesForCollection(c.id);dao.deleteCollection(c.id)}
+      if(selectedCollectionId==c.id)selectedCollectionId=0L
+      if(selectedNote?.collectionId==c.id)selectedNote=null
+      toast="Collection deleted."
+     }})
      "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,{photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}})
      "Summary"->SummaryScreen(collections,selectedCollectionId,{selectedCollectionId=it},notes,{note->selectedNote=note;page="NoteDetail"})
      "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"},{note->
@@ -270,7 +276,14 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
        else apiStatus=result.exceptionOrNull()?.message?:"Connection failed"
        busy=false
       }
-     },{scope.launch{vault.save(key);apiStatus="API key saved securely on this device."}},questionCount,{questionCount=it;router.setQuestionCount(it)},{exportLauncher.launch("NoteQuest-backup.json")},{importLauncher.launch(arrayOf("application/json"))})
+     },{scope.launch{vault.save(key);apiStatus="API key saved securely on this device."}},questionCount,{questionCount=it;router.setQuestionCount(it)},{exportLauncher.launch("NoteQuest-backup.json")},{importLauncher.launch(arrayOf("application/json"))},{scope.launch{
+       WorkManager.getInstance(activity).cancelAllWorkByTag(QuestionBankWorker.WORK_TAG)
+       db.withTransaction{dao.clearSessions();dao.clearQuestions();dao.clearNotes();dao.clearCollections()}
+       selectedCollectionId=0L;selectedNote=null;activeSession=null;activeQuestions=emptyList();answers.clear()
+       resultSession=null;resultQuestions=emptyList();resultAnswers=emptyMap();questionIndex=0
+       page="Home";processStage="Preparing";processMessage="";processProgress=0f
+       toast="All study data has been cleared. Your Gemini API key is kept."
+      }})
     }
    }
   }
@@ -294,7 +307,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   else collections.take(4).forEach{CollectionTile(it.name,"Open notes and quiz bank",onCollections)}
  }
 }
-@Composable private fun ChatsScreen(items:List<StudyCollection>,value:String,onValue:(String)->Unit,onCreate:(String)->Unit,onOpen:(StudyCollection)->Unit){
+@Composable private fun ChatsScreen(items:List<StudyCollection>,value:String,onValue:(String)->Unit,onCreate:(String)->Unit,onOpen:(StudyCollection)->Unit,onDelete:(StudyCollection)->Unit){
+ var deleteTarget by remember{mutableStateOf<StudyCollection?>(null)}
  Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
   ScreenTitle("Your collections","Keep each subject in its own study space.")
   Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -303,7 +317,17 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   }
   Spacer(Modifier.height(14.dp))
   if(items.isEmpty())EmptyCard("Start your first collection","For example, Automobile Technology or German A1.")
-  else LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)){items(items,key={it.id}){item->CollectionTile(item.name,"Open collection",{onOpen(item)})}}
+  else LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)){items(items,key={it.id}){item->CollectionTile(item.name,"Open collection",{onOpen(item)},{deleteTarget=item})}}
+ }
+ if(deleteTarget!=null){
+  AlertDialog(
+   onDismissRequest={deleteTarget=null},
+   title={Text("Delete collection?",color=White)},
+   text={Text("This permanently deletes "+deleteTarget!!.name+" and its notes, question bank and quiz history from this device.",color=Muted)},
+   confirmButton={TextButton(onClick={val target=deleteTarget;deleteTarget=null;if(target!=null)onDelete(target)}){Text("Delete",color=Red)}},
+   dismissButton={TextButton(onClick={deleteTarget=null}){Text("Cancel",color=White)}},
+   containerColor=Panel
+  )
  }
 }
 @Composable private fun CollectionScreen(collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onQuiz:()->Unit){
@@ -422,7 +446,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   else sessions.take(20).forEach{session->val name=collections.firstOrNull{it.id==session.collectionId}?.name?:"Study collection";Card(Modifier.fillMaxWidth().padding(bottom=8.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(14.dp)){Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text(name,color=White,fontWeight=FontWeight.SemiBold);Text(session.total.toString()+" questions · "+LocalDate.ofEpochDay(session.submittedAt/86_400_000),color=Muted,fontSize=10.sp,modifier=Modifier.padding(top=3.dp))};Text(session.score.toString()+"/"+session.total,color=Yellow,fontWeight=FontWeight.Bold)}}}
  }
 }
-@Composable private fun SettingsScreen(key:String,onKey:(String)->Unit,strategy:String,onStrategy:(String)->Unit,selectedModel:String,onModel:(String)->Unit,models:List<String>,search:String,onSearch:(String)->Unit,status:String,busy:Boolean,onRefresh:()->Unit,onSave:()->Unit,questionCount:Int,onQuestionCount:(Int)->Unit,onExport:()->Unit,onImport:()->Unit){
+@Composable private fun SettingsScreen(key:String,onKey:(String)->Unit,strategy:String,onStrategy:(String)->Unit,selectedModel:String,onModel:(String)->Unit,models:List<String>,search:String,onSearch:(String)->Unit,status:String,busy:Boolean,onRefresh:()->Unit,onSave:()->Unit,questionCount:Int,onQuestionCount:(Int)->Unit,onExport:()->Unit,onImport:()->Unit,onClearAllData:()->Unit){
+ var showClearDialog by remember{mutableStateOf(false)}
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(13.dp)){
   ScreenTitle("Settings","Manage your AI connection, quiz preferences and local data.")
   SettingsCard("Gemini API"){
@@ -445,7 +470,24 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    Text("Export or restore collections, notes, question bank, quiz history and progress. Photos are never included.",fontSize=11.sp,color=Muted)
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(onClick=onExport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Download,null);Text("  Export")};OutlinedButton(onClick=onImport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Upload,null);Text("  Restore")}}
   }
+  SettingsCard("Data management"){
+   Text("Delete one collection from Chats, or clear every collection, note, question and quiz result stored on this device.",fontSize=11.sp,color=Muted)
+   OutlinedButton(onClick={showClearDialog=true},modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.outlinedButtonColors(contentColor=Red),border=BorderStroke(1.dp,Red.copy(alpha=.65f)),shape=RoundedCornerShape(12.dp)){
+    Icon(Icons.Default.DeleteForever,null);Text("  Clear all study data")
+   }
+   Text("Your Gemini API key and model preferences will be kept.",fontSize=10.sp,color=Muted)
+  }
   Text("Study data stays on this device. Selected photos and note text are sent to Gemini only when AI processing is requested. The app does not upload its database to a cloud service.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(bottom=20.dp))
+ }
+ if(showClearDialog){
+  AlertDialog(
+   onDismissRequest={showClearDialog=false},
+   title={Text("Clear all study data?",color=White)},
+   text={Text("This permanently deletes every collection, saved note, question and quiz result on this device. Export a backup first if you may need this data. Your Gemini API key and model preferences will remain.",color=Muted)},
+   confirmButton={TextButton(onClick={showClearDialog=false;onClearAllData()}){Text("Clear all data",color=Red)}},
+   dismissButton={TextButton(onClick={showClearDialog=false}){Text("Cancel",color=White)}},
+   containerColor=Panel
+  )
  }
 }
 @Composable private fun SettingsCard(title:String,content:@Composable ColumnScope.()->Unit){
@@ -458,8 +500,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}){items.forEach{DropdownMenuItem(text={Text(it.name)},onClick={expanded=false;onSelect(it.id)})}}
  }
 }
-@Composable private fun CollectionTile(name:String,subtitle:String,onClick:()->Unit){
- Card(Modifier.fillMaxWidth().clickable{onClick()},colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){Row(Modifier.padding(15.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(40.dp).background(Yellow.copy(alpha=.13f),RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){Icon(Icons.Default.FolderOpen,null,tint=Yellow)};Column(Modifier.weight(1f).padding(start=12.dp)){Text(name,color=White,fontWeight=FontWeight.Bold);Text(subtitle,color=Muted,fontSize=11.sp,modifier=Modifier.padding(top=3.dp))};Icon(Icons.Default.ChevronRight,null,tint=Muted)}}
+@Composable private fun CollectionTile(name:String,subtitle:String,onClick:()->Unit,onDelete:(()->Unit)?=null){
+ Card(Modifier.fillMaxWidth().clickable{onClick()},colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){Row(Modifier.padding(15.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(40.dp).background(Yellow.copy(alpha=.13f),RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){Icon(Icons.Default.FolderOpen,null,tint=Yellow)};Column(Modifier.weight(1f).padding(start=12.dp)){Text(name,color=White,fontWeight=FontWeight.Bold);Text(subtitle,color=Muted,fontSize=11.sp,modifier=Modifier.padding(top=3.dp))};if(onDelete!=null)IconButton(onClick=onDelete){Icon(Icons.Default.DeleteOutline,null,tint=Muted)}else Icon(Icons.Default.ChevronRight,null,tint=Muted)}}
 }
 @Composable private fun MiniMetric(value:String,label:String,modifier:Modifier){
  Card(modifier,colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(15.dp)){Column(Modifier.padding(13.dp)){Text(value,fontSize=21.sp,fontWeight=FontWeight.Bold,color=White);Text(label,fontSize=10.sp,color=Muted)}}
