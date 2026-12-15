@@ -20,6 +20,7 @@ data class StudyNote(
  val fullText:String,
  val summary:String,
  val pageCount:Int,
+ val analysisComplete:Boolean=true,
  val createdAt:Long=System.currentTimeMillis()
 )
 
@@ -65,6 +66,9 @@ interface StudyDao {
  @Query("SELECT * FROM notes WHERE collectionId=:collectionId ORDER BY createdAt DESC") fun observeNotes(collectionId:Long):Flow<List<StudyNote>>
  @Query("SELECT * FROM notes WHERE collectionId=:collectionId ORDER BY createdAt DESC") suspend fun getNotes(collectionId:Long):List<StudyNote>
  @Insert suspend fun addNote(note:StudyNote):Long
+ @Update suspend fun updateNote(note:StudyNote)
+ @Query("SELECT * FROM notes WHERE id=:noteId LIMIT 1") suspend fun getNote(noteId:Long):StudyNote?
+ @Query("SELECT COUNT(*) FROM questions WHERE noteId=:noteId") suspend fun countQuestionsForNote(noteId:Long):Int
  @Query("SELECT * FROM questions WHERE collectionId=:collectionId") suspend fun getQuestions(collectionId:Long):List<StudyQuestion>
  @Insert suspend fun addQuestions(items:List<StudyQuestion>):List<Long>
  @Query("UPDATE questions SET timesShown=timesShown+1,lastShownAt=:now WHERE id=:id") suspend fun markShown(id:Long,now:Long)
@@ -94,11 +98,11 @@ interface StudyDao {
  @Insert suspend fun restoreSessions(items:List<QuizSession>)
 }
 
-@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class],version=1,exportSchema=false)
+@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class],version=2,exportSchema=false)
 abstract class StudyDatabase:RoomDatabase(){
  abstract fun dao():StudyDao
  companion object{
   @Volatile private var INSTANCE:StudyDatabase?=null
-  fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db").build().also{INSTANCE=it}}
+  fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db").fallbackToDestructiveMigration().build().also{INSTANCE=it}}
  }
 }
