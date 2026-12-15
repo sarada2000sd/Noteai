@@ -341,7 +341,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    "Collection"->page="Chats"
    "NoteDetail"->page="Summary"
    "QuizRun"->{
-    scope.launch{activeSession?.let{s->dao.saveAnswers(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString())}}
+    scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),questionIndex)}}
     page="Quiz"
    }
    "Results"->page="Quiz"
@@ -353,6 +353,28 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   val json=runCatching{JSONObject(session.answersJson)}.getOrDefault(JSONObject())
   val keys=json.keys()
   while(keys.hasNext()){val k=keys.next();val id=k.toLongOrNull()?:continue;answers[id]=json.optString(k)}
+ }
+ LaunchedEffect(activeSessionId){
+  if(activeSessionId>0L&&activeSession?.id!=activeSessionId){
+   val session=dao.getSession(activeSessionId)
+   if(session!=null&&session.submittedAt==0L){
+    val bank=dao.getQuestions(session.collectionId)
+    val ids=readLongArray(session.questionIdsJson)
+    val restored=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
+    if(restored.isNotEmpty()){
+     activeSession=session
+     activeQuestions=restored
+     restoreAnswers(session)
+     questionIndex=session.currentIndex.coerceIn(0,restored.lastIndex)
+    }else{
+     activeSessionId=0L
+     toast="This saved quiz is incomplete. Please generate a new daily pack."
+     page="Quiz"
+    }
+   }else if(session==null||session.submittedAt>0){
+    activeSessionId=0L
+   }
+  }
  }
  suspend fun startQuiz(collection:StudyCollection){
   quizMessage=""
@@ -455,10 +477,10 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      "Chats"->ChatsScreen(collections,newCollection,{newCollection=it},{name->scope.launch{val id=dao.addCollection(StudyCollection(name=name.trim()));selectedCollectionId=id;newCollection="";page="Collection"}},{c->selectedCollectionId=c.id;page="Collection"},{c->scope.launch{
       db.withTransaction{dao.deleteSessionsForCollection(c.id);dao.deleteQuestionsForCollection(c.id);dao.deleteNotesForCollection(c.id);dao.deleteCollection(c.id)}
       if(selectedCollectionId==c.id)selectedCollectionId=0L
-      if(selectedNote?.collectionId==c.id)selectedNote=null
+      if(allNotes.firstOrNull{it.id==selectedNoteId}?.collectionId==c.id)selectedNoteId=0L
       toast="Collection deleted."
      }},{c->editingQuestionTypes=c})
-     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,photoQueue.size,{showPhotoQueue=true},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}},{startPhotoProcessing(photoQueue.toList())},{selectedCollection?.let{editingQuestionTypes=it}})
+     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,photoQueue.size,{showPhotoQueue=true},{note->selectedNoteId=note.id;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}},{startPhotoProcessing(photoQueue.toList())},{selectedCollection?.let{editingQuestionTypes=it}})
      "Summary"->SummaryScreen(collections,allNotes,{note->selectedNote=note;page="NoteDetail"})
      "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"},{note->
       scope.launch{
@@ -480,7 +502,10 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       }
      })
      "Quiz"->QuizHomeScreen(collections,questionCounts,questionCount,quizMessage,{quizMessage=""},{collection->scope.launch{startQuiz(collection)}})
-     "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,{questionIndex=it},{scope.launch{activeSession?.let{s->dao.saveAnswers(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString())}}},{scope.launch{submitQuiz()}})
+     "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,{newIndex->
+      questionIndex=newIndex
+      scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),newIndex)}}
+     },{scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),questionIndex)}}},{scope.launch{submitQuiz()}})
      "Results"->ResultsScreen(resultSession,resultQuestions,resultAnswers,{page="Progress"})
      "Progress"->ProgressScreen(completed,collections,noteCount,questionCountTotal)
      else->SettingsScreen(key,{key=it},modelStrategy,{modelStrategy=it;router.setStrategy(it)},selectedModel,{selectedModel=it;router.setSelected(it)},modelList,modelSearch,{modelSearch=it},apiStatus,busy,{
@@ -498,8 +523,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
        pendingCaptureUri?.let{cameraTempFiles.remove(it.toString())?.delete()}
        pendingCaptureUri=null;photoQueue=emptyList();showPhotoQueue=false
        db.withTransaction{dao.clearSessions();dao.clearQuestions();dao.clearNotes();dao.clearCollections()}
-       selectedCollectionId=0L;selectedNote=null;activeSession=null;activeQuestions=emptyList();answers.clear()
-       resultSession=null;resultQuestions=emptyList();resultAnswers=emptyMap();questionIndex=0
+       selectedCollectionId=0L;selectedNoteId=0L;activeSession=null;activeSessionId=0L;activeQuestions=emptyList();answers.clear()
+       resultSessionId=0L;selectedReviewSessionId=0L;resultSession=null;resultQuestions=emptyList();resultAnswers=emptyMap();questionIndex=0
        page="Home";processStage="Preparing";processMessage="";processProgress=0f
        toast="All study data has been cleared. Your Gemini API key is kept."
       }})
