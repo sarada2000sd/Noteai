@@ -441,7 +441,82 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    onCancel={cancelPhotoQueue()}
   )
  }
+ editingQuestionTypes?.let{target->
+  QuestionTypesDialog(
+   collection=target,
+   onDismiss={editingQuestionTypes=null},
+   onSave={types->
+    scope.launch{
+     val saved=target.copy(questionTypes=types.joinToString(","))
+     dao.updateCollection(saved)
+     editingQuestionTypes=null
+     dao.getNotes(saved.id).filter{it.analysisComplete}.forEach{note->
+      QuestionBankWorker.schedule(activity,saved.id,note.id)
+     }
+     questionCounts=questionCounts+(saved.id to dao.getQuestions(saved.id).count{it.type in types})
+     toast="Question types saved. New enabled types will be added to the question bank."
+    }
+   }
+  )
  }
+ }
+}
+
+private val QUESTION_TYPE_OPTIONS=listOf(
+ "multiple_choice" to ("Multiple Choice" to "Choose one correct answer from several options."),
+ "true_false" to ("True / False" to "Decide whether a statement is correct."),
+ "fill_blank" to ("Fill in the Blanks" to "Complete a sentence by selecting the missing word or phrase."),
+ "word_order" to ("Word Order" to "Arrange shuffled words into the correct sentence.")
+)
+
+@Composable private fun QuestionTypesDialog(
+ collection:StudyCollection,
+ onDismiss:()->Unit,
+ onSave:(Set<String>)->Unit
+){
+ val allTypes=QUESTION_TYPE_OPTIONS.map{it.first}.toSet()
+ var selected by remember(collection.id){
+  mutableStateOf(collection.questionTypes.split(",").map{it.trim()}.filter{it in allTypes}.toSet())
+ }
+ AlertDialog(
+  onDismissRequest=onDismiss,
+  title={Text("Question types",color=White,fontWeight=FontWeight.Bold)},
+  text={
+   Column(verticalArrangement=Arrangement.spacedBy(7.dp)){
+    Text("Choose which question formats NoteQuest can generate for " + collection.name + ".",fontSize=12.sp,color=Muted,lineHeight=17.sp)
+    QUESTION_TYPE_OPTIONS.forEach{(id,details)->
+     val (title,description)=details
+     Row(
+      Modifier.fillMaxWidth().clickable{
+       selected=if(id in selected)selected-id else selected+id
+      }.padding(vertical=5.dp),
+      verticalAlignment=Alignment.CenterVertically
+     ){
+      Checkbox(
+       checked=id in selected,
+       onCheckedChange={checked->selected=if(checked)selected+id else selected-id},
+       colors=CheckboxDefaults.colors(checkedColor=Yellow,checkmarkColor=Ink,uncheckedColor=Muted)
+      )
+      Column(Modifier.padding(start=7.dp).weight(1f)){
+       Text(title,color=White,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+       Text(description,color=Muted,fontSize=10.sp,lineHeight=14.sp)
+      }
+     }
+    }
+    if(selected.isEmpty()){
+     Text("Enable at least one question type to create quizzes.",color=Red,fontSize=11.sp)
+    }
+    TextButton(onClick={selected=allTypes}){Text("Enable all",color=Yellow)}
+   }
+  },
+  confirmButton={
+   TextButton(onClick={onSave(selected)},enabled=selected.isNotEmpty()){
+    Text("Save",color=if(selected.isNotEmpty())Yellow else Muted)
+   }
+  },
+  dismissButton={TextButton(onClick=onDismiss){Text("Cancel",color=White)}},
+  containerColor=Panel
+ )
 }
 
 @Composable private fun ScreenTitle(title:String,subtitle:String){
