@@ -298,7 +298,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  }
  suspend fun startQuiz(collection:StudyCollection){
   quizMessage=""
-  val open=dao.getLatestOpenSession(collection.id)
+  val open=dao.getOpenSessionForDay(collection.id,currentDay)
   if(open!=null){
    val bank=dao.getQuestions(collection.id);val ids=readLongArray(open.questionIdsJson)
    val order=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
@@ -394,6 +394,9 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       }
      },{scope.launch{vault.save(key);apiStatus="API key saved securely on this device."}},questionCount,{questionCount=it;router.setQuestionCount(it)},{exportLauncher.launch("NoteQuest-backup.json")},{importLauncher.launch(arrayOf("application/json"))},{scope.launch{
        WorkManager.getInstance(activity).cancelAllWorkByTag(QuestionBankWorker.WORK_TAG)
+       cleanupCameraPhotos(photoQueue)
+       pendingCaptureUri?.let{cameraTempFiles.remove(it.toString())?.delete()}
+       pendingCaptureUri=null;photoQueue=emptyList();showPhotoQueue=false
        db.withTransaction{dao.clearSessions();dao.clearQuestions();dao.clearNotes();dao.clearCollections()}
        selectedCollectionId=0L;selectedNote=null;activeSession=null;activeQuestions=emptyList();answers.clear()
        resultSession=null;resultQuestions=emptyList();resultAnswers=emptyMap();questionIndex=0
@@ -536,8 +539,12 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val bitmap by produceState<android.graphics.Bitmap?>(initialValue=null,key1=uri){
   value=withContext(Dispatchers.IO){
    runCatching{
+    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+    context.contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,bounds)}
+    var sample=1
+    while(bounds.outWidth/sample>480||bounds.outHeight/sample>480)sample*=2
     context.contentResolver.openInputStream(uri)?.use{input->
-     BitmapFactory.decodeStream(input,null,BitmapFactory.Options().apply{inSampleSize=4})
+     BitmapFactory.decodeStream(input,null,BitmapFactory.Options().apply{inSampleSize=sample})
     }
    }.getOrNull()
   }
