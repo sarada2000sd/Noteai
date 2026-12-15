@@ -473,22 +473,38 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    }
    AnimatedContent(page,transitionSpec={fadeIn(tween(180)) togetherWith fadeOut(tween(100))},label="main_screen"){screen->
     when(screen){
-     "Home"->HomeScreen(collections,noteCount,questionCountTotal,completed.size,{page="Chats"},{page="Quiz"})
-     "Chats"->ChatsScreen(collections,newCollection,{newCollection=it},{name->scope.launch{val id=dao.addCollection(StudyCollection(name=name.trim()));selectedCollectionId=id;newCollection="";page="Collection"}},{c->selectedCollectionId=c.id;page="Collection"},{c->scope.launch{
-      db.withTransaction{dao.deleteSessionsForCollection(c.id);dao.deleteQuestionsForCollection(c.id);dao.deleteNotesForCollection(c.id);dao.deleteCollection(c.id)}
+     "Home"->HomeScreen(
+      collections,noteCount,questionCountTotal,completed.size,
+      dailyPackCandidates.size,eligibleDailyCollections.size,dailyPackReadyCount,dailyPackProgress,dailyPackRunning,dailyPackFailure,
+      {buildTodayQuizPacks()},{page="Chats"},{page="Quiz"}
+     )
+     "Chats"->ChatsScreen(collections,newCollection,{newCollection=it},{name->scope.launch{
+      val cleanName=name.trim()
+      val id=dao.addCollection(StudyCollection(name=cleanName))
+      selectedCollectionId=id;selectedNoteId=0L;newCollection="";page="Collection"
+      editingQuestionTypes=StudyCollection(id=id,name=cleanName)
+      openPhotoAfterTypes=false
+     }},{c->selectedCollectionId=c.id;page="Collection"},{c->scope.launch{
+      db.withTransaction{dao.deleteSessionsForCollection(c.id);dao.deleteDailyPacksForCollection(c.id);dao.deleteQuestionsForCollection(c.id);dao.deleteNotesForCollection(c.id);dao.deleteCollection(c.id)}
       if(selectedCollectionId==c.id)selectedCollectionId=0L
       if(allNotes.firstOrNull{it.id==selectedNoteId}?.collectionId==c.id)selectedNoteId=0L
       toast="Collection deleted."
-     }},{c->editingQuestionTypes=c})
-     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,photoQueue.size,{showPhotoQueue=true},{note->selectedNoteId=note.id;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}},{startPhotoProcessing(photoQueue.toList())},{selectedCollection?.let{editingQuestionTypes=it}})
-     "Summary"->SummaryScreen(collections,allNotes,{note->selectedNote=note;page="NoteDetail"})
+     }},{c->editingQuestionTypes=c;openPhotoAfterTypes=false})
+     "Collection"->CollectionScreen(
+      selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,photoQueue.size,photoSessionUsedToday,
+      {if(photoSessionUsedToday)toast="This chat already has a completed note today." else {editingQuestionTypes=selectedCollection;openPhotoAfterTypes=true}},
+      {note->selectedNoteId=note.id;page="NoteDetail"},
+      {startPhotoProcessing(photoQueue.toList())},
+      {selectedCollection?.let{editingQuestionTypes=it;openPhotoAfterTypes=false}}
+     )
+     "Summary"->SummaryScreen(collections,allNotes,{note->selectedNoteId=note.id;page="NoteDetail"})
      "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"},{note->
       scope.launch{
        val analysis=GeminiClient(vault.read(),router).analyzeNotes(note.rawText)
        if(analysis.isSuccess){
         val a=analysis.getOrThrow()
         val updated=note.copy(title=a.title,fullText=a.fullNote,summary=a.summary,analysisComplete=true)
-        dao.updateNote(updated);selectedNote=updated
+        dao.updateNote(updated)
         val generated=GeminiClient(vault.read(),router).generateQuestions(updated.collectionId,updated.id,updated.fullText,30,(dao.getCollection(updated.collectionId)?.questionTypes?:"multiple_choice,true_false,fill_blank,word_order").split(",").map{it.trim()}.toSet())
         if(generated.isSuccess){
          val existing=dao.getQuestions(updated.collectionId)
@@ -501,13 +517,22 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
        }else toast="Analysis failed: "+(analysis.exceptionOrNull()?.message?:"Unknown error")
       }
      })
-     "Quiz"->QuizHomeScreen(collections,questionCounts,questionCount,quizMessage,{quizMessage=""},{collection->scope.launch{startQuiz(collection)}})
+     "Quiz"->QuizHomeScreen(
+      collections,questionCounts,questionCount,todayDailyPacks,completed,currentDay,
+      dailyPackCandidates.size,eligibleDailyCollections.size,dailyPackReadyCount,dailyPackProgress,dailyPackRunning,dailyPackFailure,
+      quizMessage,{quizMessage=""},{buildTodayQuizPacks()},{collection->scope.launch{startQuiz(collection)}}
+     )
      "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,{newIndex->
       questionIndex=newIndex
       scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),newIndex)}}
      },{scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),questionIndex)}}},{scope.launch{submitQuiz()}})
      "Results"->ResultsScreen(resultSession,resultQuestions,resultAnswers,{page="Progress"})
-     "Progress"->ProgressScreen(completed,collections,noteCount,questionCountTotal)
+     "Progress"->ProgressScreen(completed,collections,noteCount,questionCountTotal,{session->selectedReviewSessionId=session.id;page="QuizReview"})
+     "QuizReview"->QuizReviewScreen(
+      completed.firstOrNull{it.id==selectedReviewSessionId},
+      allQuestions,allNotes,
+      {page="Progress"}
+     )
      else->SettingsScreen(key,{key=it},modelStrategy,{modelStrategy=it;router.setStrategy(it)},selectedModel,{selectedModel=it;router.setSelected(it)},modelList,modelSearch,{modelSearch=it},apiStatus,busy,{
       scope.launch{
        busy=true;apiStatus="Checking API key and discovering compatible models…"
