@@ -70,45 +70,63 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      return@withContext Result.failure()
     }
 
-    val source=notes
-     .sortedBy{it.createdAt}
-     .joinToString("\n\n--- Saved note: "){it.fullText}
-     .take(65000)
-    val latestNote=notes.maxByOrNull{it.createdAt}!!
-    val generationCount=(missing+5).coerceIn(8,30)
-    update("WORKING",42,"Asking Gemini to fill the missing question formats…",actual=selected.size)
-
-    val generated=GeminiClient(apiKey,ModelRouter(applicationContext))
-     .generateQuestions(collectionId,latestNote.id,source,generationCount,enabledTypes)
-    if(generated.isFailure){
-     val reason=generated.exceptionOrNull()?.message?:"Question generation failed."
-     update("FAILED",0,"Could not complete today's pack: $reason",actual=selected.size)
+    val client=GeminiClient(apiKey,ModelRouter(applicationContext))
+    val orderedNotes=notes.sortedBy{note->
+     existing.count{it.noteId==note.id}
+    }
+    var lastGenerationError=""
+    var generatedAny=false
+    for((noteIndex,note) in orderedNotes.withIndex()){
+     if(selected.size>=requested)break
+     val stillMissing=requested-selected.size
+     val generationCount=(stillMissing+3).coerceIn(6,24)
+     val generationProgress=42+((noteIndex.toFloat()/orderedNotes.size.coerceAtLeast(1))*30f).toInt()
+     update(
+      "WORKING",generationProgress,
+      "Generating questions from note ${noteIndex+1} of ${orderedNotes.size}…",
+      actual=selected.size
+     )
+     val generated=client.generateQuestions(
+      collectionId,note.id,note.fullText,generationCount,enabledTypes
+     )
+     if(generated.isFailure){
+      lastGenerationError=generated.exceptionOrNull()?.message?:"Question generation failed."
+      continue
+     }
+     val latestExisting=dao.getQuestions(collectionId)
+     val additions=generated.getOrThrow()
+      .filter{it.type in enabledTypes}
+      .filter{candidate->latestExisting.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}}
+      .map{q->
+       StudyQuestion(
+        collectionId=collectionId,
+        noteId=note.id,
+        prompt=q.prompt,
+        choicesJson=JSONArray(q.choices).toString(),
+        correctAnswer=q.answer,
+        explanation=q.explanation,
+        sourceEvidence=q.sourceEvidence,
+        concept=q.concept,
+        difficulty=q.difficulty,
+        type=q.type
+       )
+      }
+     if(additions.isNotEmpty()){
+      dao.addQuestions(additions)
+      generatedAny=true
+     }
+     allowed=dao.getQuestions(collectionId).filter{it.type in enabledTypes}
+     selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
+    }
+    if(!generatedAny&&selected.size<requested&&lastGenerationError.isNotBlank()){
+     update(
+      "FAILED",0,
+      "Could not complete today's pack: $lastGenerationError",
+      actual=selected.size
+     )
      return@withContext Result.failure()
     }
-
-    val existing=dao.getQuestions(collectionId)
-    val additions=generated.getOrThrow()
-     .filter{it.type in enabledTypes}
-     .filter{candidate->existing.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}}
-     .map{q->
-      StudyQuestion(
-       collectionId=collectionId,
-       noteId=latestNote.id,
-       prompt=q.prompt,
-       choicesJson=JSONArray(q.choices).toString(),
-       correctAnswer=q.answer,
-       explanation=q.explanation,
-       sourceEvidence=q.sourceEvidence,
-       concept=q.concept,
-       difficulty=q.difficulty,
-       type=q.type
-      )
-     }
-    if(additions.isNotEmpty())dao.addQuestions(additions)
-
     update("WORKING",78,"Balancing questions across the enabled formats…",actual=selected.size)
-    allowed=dao.getQuestions(collectionId).filter{it.type in enabledTypes}
-    selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
    }
 
    if(selected.size<requested){
