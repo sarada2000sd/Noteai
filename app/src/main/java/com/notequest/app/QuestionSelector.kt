@@ -11,7 +11,7 @@ object QuestionSelector {
   val remaining=bank.toMutableList()
   val seenInPack=mutableSetOf<String>()
   while(chosen.size<requested&&remaining.isNotEmpty()){
-   val candidates=remaining.filter{seenInPack.add(normalize(it.prompt))}
+   val candidates=remaining.filter{normalize(it.prompt) !in seenInPack}
    if(candidates.isEmpty())break
    val weighted=candidates.map{q->q to weight(q,now)}
    val sum=weighted.sumOf{it.second}
@@ -34,5 +34,5 @@ object QuestionSelector {
   return max(0.1,(1.0+unseen+weakness+due)*recency*difficulty)
  }
  fun normalize(s:String)=s.lowercase().replace(Regex("[^\\p{L}\\p{N}]+")," ").trim().replace(Regex("\\s+")," ")
- fun choices(json:String):List<String>=try{val a=JSONArray(json);(0 until a.length()).map{a.optString(it)}}catch(_:Exception){emptyList()}
+ fun choices(json:String): List<String> = try{val a=JSONArray(json);(0 until a.length()).map{a.optString(it)}}catch(_:Exception){emptyList()}
 }
