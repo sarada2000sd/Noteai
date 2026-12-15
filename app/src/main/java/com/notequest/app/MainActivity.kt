@@ -705,9 +705,15 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   }
   SettingsCard("Model selection"){
    listOf("Auto","Last successful","Manual").forEach{option->Row(Modifier.fillMaxWidth().clickable{onStrategy(option)},verticalAlignment=Alignment.CenterVertically){RadioButton(strategy==option,{onStrategy(option)},colors=RadioButtonDefaults.colors(selectedColor=Yellow));Column{Text(option,color=White,fontWeight=FontWeight.SemiBold);Text(when(option){"Auto"->"Use available models and remember successful choices by task.";"Last successful"->"Prefer the last model that completed each task.";"Manual"->"Prefer your selected model, with a fallback if unavailable.";else->""},fontSize=10.sp,color=Muted)}}}
-   OutlinedTextField(search,onSearch,Modifier.fillMaxWidth(),placeholder={Text("Search available models")},singleLine=true,leadingIcon={Icon(Icons.Default.Search,null)})
-   if(models.isEmpty())Text("No models loaded yet. Save your key and select Find models.",fontSize=11.sp,color=Muted)
-   else Column(Modifier.heightIn(max=230.dp).verticalScroll(rememberScrollState())){models.filter{it.contains(search,true)}.forEach{m->Row(Modifier.fillMaxWidth().clickable{onModel(m)},verticalAlignment=Alignment.CenterVertically){RadioButton(selectedModel==m,{onModel(m)},colors=RadioButtonDefaults.colors(selectedColor=Yellow));Text(m,color=White,fontSize=12.sp)}}}
+   if(strategy=="Manual"){
+    OutlinedTextField(search,onSearch,Modifier.fillMaxWidth(),placeholder={Text("Search available models")},singleLine=true,leadingIcon={Icon(Icons.Default.Search,null)})
+    if(models.isEmpty())Text("Save your API key and select Find models to load compatible models.",fontSize=11.sp,color=Muted)
+    else Column(Modifier.heightIn(max=230.dp).verticalScroll(rememberScrollState())){
+     models.filter{it.contains(search,true)}.forEach{m->Row(Modifier.fillMaxWidth().clickable{onModel(m)},verticalAlignment=Alignment.CenterVertically){RadioButton(selectedModel==m,{onModel(m)},colors=RadioButtonDefaults.colors(selectedColor=Yellow));Text(m,color=White,fontSize=12.sp)}}}
+    }
+   }else{
+    Text("The model list is hidden. Select Manual to choose a specific model.",fontSize=11.sp,color=Muted)
+   }
   }
   SettingsCard("Quiz preferences"){
    Row(verticalAlignment=Alignment.CenterVertically){Text("Questions per quiz",color=White,fontWeight=FontWeight.SemiBold);Spacer(Modifier.weight(1f));Text(questionCount.toString(),color=Yellow,fontWeight=FontWeight.Bold)}
@@ -718,6 +724,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    Text("Export or restore collections, notes, question bank, quiz history and progress. Photos are never included.",fontSize=11.sp,color=Muted)
    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(onClick=onExport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Download,null);Text("  Export")};OutlinedButton(onClick=onImport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Upload,null);Text("  Restore")}}
   }
+    Text("Study data stays on this device. Selected photos and note text are sent to Gemini only when AI processing is requested. The app does not upload its database to a cloud service.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(bottom=20.dp))
   SettingsCard("Data management"){
    Text("Delete one collection from Chats, or clear every collection, note, question and quiz result stored on this device.",fontSize=11.sp,color=Muted)
    OutlinedButton(onClick={showClearDialog=true},modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.outlinedButtonColors(contentColor=Red),border=BorderStroke(1.dp,Red.copy(alpha=.65f)),shape=RoundedCornerShape(12.dp)){
@@ -725,7 +732,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    }
    Text("Your Gemini API key and model preferences will be kept.",fontSize=10.sp,color=Muted)
   }
-  Text("Study data stays on this device. Selected photos and note text are sent to Gemini only when AI processing is requested. The app does not upload its database to a cloud service.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(bottom=20.dp))
+
  }
  if(showClearDialog){
   AlertDialog(
