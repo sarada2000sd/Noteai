@@ -133,6 +133,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  var resultQuestions by remember{mutableStateOf<List<StudyQuestion>>(emptyList())}
  var resultAnswers by remember{mutableStateOf<Map<Long,String>>(emptyMap())}
  var quizMessage by remember{mutableStateOf("")}
+ var editingQuestionTypes by remember{mutableStateOf<StudyCollection?>(null)}
  var questionCount by remember{mutableIntStateOf(router.questionCount())}
  val selectedCollection=collections.firstOrNull{it.id==selectedCollectionId}
  val currentDay=LocalDate.now(ZoneId.of("Asia/Colombo")).toString()
@@ -205,7 +206,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     var addedQuestions=0
     if(pair.second.analysisCompleted){
      processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
-     val bankResult=client.generateQuestions(collection.id,noteId,pair.second.fullNote)
+     val bankResult=client.generateQuestions(collection.id,noteId,pair.second.fullNote,30,collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet())
      if(bankResult.isSuccess){
       val existing=dao.getQuestions(collection.id)
       val bank=bankResult.getOrThrow().map{q->
@@ -273,7 +274,9 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   router.fallbackNotice={message->toast=message}
  }
  LaunchedEffect(collections,questionCountTotal){
-  questionCounts=collections.associate{it.id to dao.getQuestions(it.id).size}
+  questionCounts=collections.associate{collection->
+   collection.id to dao.getQuestions(collection.id).count{it.type in collection.questionTypes.split(",").map(String::trim).toSet()}
+  }
  }
  LaunchedEffect(collections){if(selectedCollectionId==0L&&collections.isNotEmpty())selectedCollectionId=collections.first().id}
  LaunchedEffect(key,collections){if(key.isNotBlank()&&key==vault.read()){for(collection in collections){for(note in dao.getNotes(collection.id)){if(note.analysisComplete&&dao.countQuestionsForNote(note.id)==0)QuestionBankWorker.schedule(activity,collection.id,note.id)}}}}
@@ -301,14 +304,19 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  }
  suspend fun startQuiz(collection:StudyCollection){
   quizMessage=""
+  val enabledTypes=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
   val open=dao.getOpenSessionForDay(collection.id,currentDay)
   if(open!=null){
-   val bank=dao.getQuestions(collection.id);val ids=readLongArray(open.questionIdsJson)
+   val bank=dao.getQuestions(collection.id).filter{it.type in enabledTypes}
+   val ids=readLongArray(open.questionIdsJson)
    val order=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
    if(order.isNotEmpty()){activeSession=open;activeQuestions=order;restoreAnswers(open);questionIndex=0;page="QuizRun";return}
   }
-  val bank=dao.getQuestions(collection.id)
-  if(bank.isEmpty()){quizMessage="Add notebook pages first to build your question bank.";return}
+  val bank=dao.getQuestions(collection.id).filter{it.type in enabledTypes}
+  if(bank.isEmpty()){
+   quizMessage="No questions are available for the enabled types yet. Add notebook pages or edit the question types."
+   return
+  }
   val pack=QuestionSelector.makePack(bank,questionCount)
   if(pack.isEmpty()){quizMessage="No questions are available yet.";return}
   val sessionId=dao.addSession(QuizSession(collectionId=collection.id,dayKey=currentDay,questionIdsJson=JSONArray(pack.map{it.id}).toString(),total=pack.size))
@@ -370,7 +378,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
         val a=analysis.getOrThrow()
         val updated=note.copy(title=a.title,fullText=a.fullNote,summary=a.summary,analysisComplete=true)
         dao.updateNote(updated);selectedNote=updated
-        val generated=GeminiClient(vault.read(),router).generateQuestions(updated.collectionId,updated.id,updated.fullText)
+        val generated=GeminiClient(vault.read(),router).generateQuestions(updated.collectionId,updated.id,updated.fullText,30,(dao.getCollection(updated.collectionId)?.questionTypes?:"multiple_choice,true_false,fill_blank,word_order").split(",").map{it.trim()}.toSet())
         if(generated.isSuccess){
          val existing=dao.getQuestions(updated.collectionId)
          val bank=generated.getOrThrow().map{q->StudyQuestion(collectionId=updated.collectionId,noteId=updated.id,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,difficulty=q.difficulty,type=q.type)}
