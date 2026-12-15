@@ -104,15 +104,31 @@ $raw"""
   NoteAnalysis(obj.optString("title","Study notes").ifBlank{"Study notes"},obj.optString("fullNote",raw).ifBlank{raw},obj.optString("summary","").ifBlank{"Study notes saved."})
  }}
 
- suspend fun generateQuestions(collectionId:Long,noteId:Long,text:String,count:Int=30):Result<List<GeneratedQuestion>> = withContext(Dispatchers.IO){runCatching{
+ suspend fun generateQuestions(
+  collectionId:Long,
+  noteId:Long,
+  text:String,
+  count:Int=30,
+  enabledTypes:Set<String> = setOf("multiple_choice","true_false","fill_blank","word_order")
+ ):Result<List<GeneratedQuestion>> = withContext(Dispatchers.IO){runCatching{
+  val validTypes=setOf("multiple_choice","true_false","fill_blank","word_order")
+  val requestedTypes=enabledTypes.intersect(validTypes)
+  require(requestedTypes.isNotEmpty()){"Enable at least one question type for this collection."}
+  val typeInstructions=buildString {
+   if("multiple_choice" in requestedTypes)append("- multiple_choice: ask a direct question with four plausible options and exactly one correct option.\n")
+   if("true_false" in requestedTypes)append("- true_false: write one factual statement; choices must be [\"True\",\"False\"] and answer exactly one of them.\n")
+   if("fill_blank" in requestedTypes)append("- fill_blank: write a sentence with one meaningful blank shown as ____; provide four plausible word/phrase options and exactly one correct option.\n")
+   if("word_order" in requestedTypes)append("- word_order: provide a short instruction in the question field (for example, 'Arrange the words to form a correct sentence.'). Put the sentence's individual words in a SHUFFLED choices array; answer is the correctly ordered complete sentence. Do not include the word list inside the question text.\n")
+  }
   val prompt="""Create up to $count high-quality study questions using ONLY the source text below.
-Return valid JSON only with {"questions":[{"question":"...","type":"multiple_choice","choices":["...","...","...","..."],"answer":"exact correct choice","explanation":"clear brief explanation grounded in source","sourceEvidence":"short exact phrase or sentence from the source that supports the answer","concept":"internal concept tag","difficulty":"easy|medium|hard"}]}.
-Requirements:
-- Mix important details, definitions, applications, comparisons, cause/effect and technical understanding.
+Return valid JSON only with {"questions":[{"question":"...","type":"one of the enabled types","choices":["..."],"answer":"exact correct answer","explanation":"clear brief explanation grounded in source","sourceEvidence":"short exact phrase or sentence from the source that supports the answer","concept":"internal concept tag","difficulty":"easy|medium|hard"}]}.
+Enabled question types: ${requestedTypes.joinToString(", ")}.
+Question-type rules:
+$typeInstructions
+General requirements:
 - Cover different concepts across the entire source. Avoid near-duplicates and paraphrased repeats.
-- Use question types multiple_choice, true_false, fill_blank, and word_order where suitable.
-- multiple_choice and fill_blank have four plausible choices; true_false has choices ["True","False"]; word_order has the sentence's individual words in a shuffled choices array and answer as the correctly ordered full sentence.
-- Exactly one correct answer for choice-based types. Do not invent facts beyond the source.
+- Do not generate any type that is not in the enabled list above.
+- Do not invent facts beyond the source.
 - Every question must include a short exact sourceEvidence quote that proves the correct answer.
 - Do not use uncertain passages marked [Unclear] or [Needs verification].
 - Questions and answers must match the source language, unless the source is mostly English technical terms.
@@ -126,7 +142,7 @@ $text"""
    val q=o.optString("question").trim()
    val ans=o.optString("answer").trim()
    val type=o.optString("type","multiple_choice").lowercase()
-   if(q.isBlank()||ans.isBlank()||type !in setOf("multiple_choice","true_false","fill_blank","word_order"))continue
+   if(q.isBlank()||ans.isBlank()||type !in requestedTypes)continue
    val choiceArray=o.optJSONArray("choices")?:JSONArray()
    val choices=(0 until choiceArray.length()).map{choiceArray.optString(it).trim()}.filter{it.isNotBlank()}
    if(choices.size<2)continue
