@@ -339,6 +339,16 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(modifier=Modifier.size(18.dp),strokeWidth=2.dp,color=Yellow);Text("  "+stage,fontWeight=FontWeight.Bold,color=White)};Text(message,color=Muted,fontSize=12.sp);LinearProgressIndicator(progress={progress.coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth(),color=Yellow,trackColor=Panel2);if(total>0)Text("Pages "+done+" of "+total,fontSize=11.sp,color=Muted)}
    }
   }
+  if(!processing&&stage=="Could not complete"){
+   Card(Modifier.fillMaxWidth().padding(top=12.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){
+    Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+     Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Default.ErrorOutline,null,tint=Red);Text("  Photo processing failed",color=Red,fontWeight=FontWeight.Bold)}
+     Text(message.ifBlank{"An unknown error occurred."},color=White,fontSize=12.sp,lineHeight=18.sp)
+     Text("Check your Gemini API key, selected model, internet connection and available quota. Then select the photos again.",color=Muted,fontSize=11.sp)
+     OutlinedButton(onClick=onAdd,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.outlinedButtonColors(contentColor=Yellow),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Refresh,null);Text("  Select photos again")}
+    }
+   }
+  }
   if(notes.isNotEmpty()){
    Button(onClick=onQuiz,modifier=Modifier.fillMaxWidth().padding(top=10.dp),colors=ButtonDefaults.buttonColors(containerColor=Panel2,contentColor=Yellow),shape=RoundedCornerShape(14.dp)){Icon(Icons.Default.PlayArrow,null);Text("  Start mixed quiz")}
    Text("Saved notes",fontSize=18.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=19.dp,bottom=9.dp))
