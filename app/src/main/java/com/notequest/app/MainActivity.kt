@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -104,10 +105,10 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val completed by dao.observeCompletedSessions().collectAsState(initial=emptyList())
  val noteCount by dao.noteCount().collectAsState(initial=0)
  val questionCountTotal by dao.questionCount().collectAsState(initial=0)
- var page by remember{mutableStateOf("Home")}
- var selectedCollectionId by remember{mutableStateOf(0L)}
- var selectedNote by remember{mutableStateOf<StudyNote?>(null)}
- var newCollection by remember{mutableStateOf("")}
+ var page by rememberSaveable{mutableStateOf("Home")}
+ var selectedCollectionId by rememberSaveable{mutableStateOf(0L)}
+ var selectedNoteId by rememberSaveable{mutableStateOf(0L)}
+ var newCollection by rememberSaveable{mutableStateOf("")}
  var key by remember{mutableStateOf("")}
  var modelStrategy by remember{mutableStateOf(router.strategy())}
  var selectedModel by remember{mutableStateOf(router.selected())}
@@ -127,19 +128,26 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  var processTotal by remember{mutableIntStateOf(0)}
  var toast by remember{mutableStateOf("")}
  var activeSession by remember{mutableStateOf<QuizSession?>(null)}
+ var activeSessionId by rememberSaveable{mutableLongStateOf(0L)}
  var activeQuestions by remember{mutableStateOf<List<StudyQuestion>>(emptyList())}
  val answers=remember{mutableStateMapOf<Long,String>()}
- var questionIndex by remember{mutableIntStateOf(0)}
+ var questionIndex by rememberSaveable{mutableIntStateOf(0)}
+ var resultSessionId by rememberSaveable{mutableLongStateOf(0L)}
+ var selectedReviewSessionId by rememberSaveable{mutableLongStateOf(0L)}
  var resultSession by remember{mutableStateOf<QuizSession?>(null)}
  var resultQuestions by remember{mutableStateOf<List<StudyQuestion>>(emptyList())}
  var resultAnswers by remember{mutableStateOf<Map<Long,String>>(emptyMap())}
  var quizMessage by remember{mutableStateOf("")}
  var editingQuestionTypes by remember{mutableStateOf<StudyCollection?>(null)}
+ var openPhotoAfterTypes by remember{mutableStateOf(false)}
  var questionCount by remember{mutableIntStateOf(router.questionCount())}
+ var currentDay by remember{mutableStateOf(LocalDate.now(ZoneId.of("Asia/Colombo")).toString())}
  val selectedCollection=collections.firstOrNull{it.id==selectedCollectionId}
- val currentDay=LocalDate.now(ZoneId.of("Asia/Colombo")).toString()
+ val selectedNote=allNotes.firstOrNull{it.id==selectedNoteId}
  val notes by remember(selectedCollectionId){dao.observeNotes(selectedCollectionId)}.collectAsState(initial=emptyList())
  val allNotes by dao.observeAllNotes().collectAsState(initial=emptyList())
+ val allQuestions by dao.observeAllQuestions().collectAsState(initial=emptyList())
+ val todayDailyPacks by remember(currentDay){dao.observeDailyQuizPacks(currentDay)}.collectAsState(initial=emptyList())
  var questionCounts by remember{mutableStateOf<Map<Long,Int>>(emptyMap())}
 
  val galleryPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)){uris:List<Uri>->
@@ -185,6 +193,10 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   if(uris.isEmpty()){toast="Add at least one photo first.";showPhotoQueue=true;return}
   val collection=selectedCollection
   if(collection==null){toast="Choose a collection first.";return}
+  val alreadyAddedToday=notes.any{note->
+   note.analysisComplete&&Instant.ofEpochMilli(note.createdAt).atZone(ZoneId.of("Asia/Colombo")).toLocalDate().toString()==currentDay
+  }
+  if(alreadyAddedToday){toast="This collection already has a completed note today. You can add another tomorrow.";return}
   scope.launch{
    processing=true
    processStage="Image reading";processMessage="Preparing selected pages"
@@ -198,35 +210,18 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      if(done>=total){processStage="AI analysis";processMessage="Organizing extracted text";processProgress=0.68f}
     }
     val pair=result.getOrElse{throw it}
-    processStage="Saving notes";processMessage="Saving original extraction and complete study notes";processProgress=0.84f
-    val noteId=dao.addNote(StudyNote(
+    processStage="Saving note";processMessage="Saving the original extraction and complete study note";processProgress=0.88f
+    dao.addNote(StudyNote(
      collectionId=collection.id,title=pair.second.title,rawText=pair.first,
      fullText=pair.second.fullNote,summary=pair.second.summary,pageCount=uris.size,
      analysisComplete=pair.second.analysisCompleted
     ))
-    var addedQuestions=0
-    if(pair.second.analysisCompleted){
-     processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
-     val bankResult=client.generateQuestions(collection.id,noteId,pair.second.fullNote,30,collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet())
-     if(bankResult.isSuccess){
-      val existing=dao.getQuestions(collection.id)
-      val bank=bankResult.getOrThrow().map{q->
-       StudyQuestion(collectionId=collection.id,noteId=noteId,prompt=q.prompt,
-        choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,
-        explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,
-        difficulty=q.difficulty,type=q.type)
-      }.filter{candidate->existing.none{QuestionSelector.isSimilarQuestion(candidate.prompt,it.prompt)}}
-      if(bank.isNotEmpty()){dao.addQuestions(bank);addedQuestions=bank.size}
-      QuestionBankWorker.schedule(activity,collection.id,noteId)
-     }else{
-      QuestionBankWorker.schedule(activity,collection.id,noteId)
-     }
-    }
     cleanupCameraPhotos(uris)
     photoQueue=emptyList()
-    processStage="Completed";processMessage="Your notes and question bank are saved on this device"
+    processStage="Completed"
+    processMessage=if(pair.second.analysisCompleted)"Your note was read and saved successfully." else "Original text was saved. Retry AI organization when ready."
     processProgress=1f
-    toast=if(pair.second.analysisCompleted) "Notes saved. $addedQuestions questions added." else "Raw text saved. AI organization can be retried."
+    toast=if(pair.second.analysisCompleted)"Your last note was read successfully." else "Raw text saved. AI organization can be retried."
    }catch(error:Exception){
     processStage="Could not complete"
     processMessage=error.message?: "An unexpected error occurred while processing the photos."
