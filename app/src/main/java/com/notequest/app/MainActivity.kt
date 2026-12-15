@@ -330,12 +330,17 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   else LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)){items(notes,key={it.id}){n->Card(Modifier.fillMaxWidth().clickable{onOpen(n)},colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){Column(Modifier.padding(15.dp)){Text(n.title,fontWeight=FontWeight.Bold,color=White);Text(n.summary.take(180),color=Muted,fontSize=12.sp,modifier=Modifier.padding(top=7.dp));Text("Read complete notes  →",color=Yellow,fontSize=11.sp,modifier=Modifier.padding(top=10.dp))}}}}
  }
 }
-@Composable private fun NoteDetailScreen(note:StudyNote?,onBack:()->Unit){
+@Composable private fun NoteDetailScreen(note:StudyNote?,onBack:()->Unit,onRetry:(StudyNote)->Unit){
  Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
   Row(verticalAlignment=Alignment.CenterVertically){IconButton(onClick=onBack){Icon(Icons.Default.ArrowBack,null,tint=White)};Text("Study note",fontSize=22.sp,fontWeight=FontWeight.Bold,color=White)}
   if(note!=null)Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom=24.dp)){
    Text(note.title,fontSize=25.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(vertical=12.dp))
    Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text("OVERVIEW",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.3.sp,color=Yellow);Text(note.summary,color=White,fontSize=13.sp,modifier=Modifier.padding(top=8.dp))}}
+   if(!note.analysisComplete){
+    Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(14.dp),modifier=Modifier.padding(top=12.dp)){
+     Column(Modifier.padding(13.dp)){Text("AI organization is pending",color=Yellow,fontWeight=FontWeight.Bold);Text("The original extraction is safe. Retry to organize it into complete study notes.",color=Muted,fontSize=11.sp,modifier=Modifier.padding(top=5.dp));Button(onClick={onRetry(note)},modifier=Modifier.padding(top=9.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink)){Text("Retry AI organization")}}
+    }
+   }
    Text(note.fullText,color=White,fontSize=14.sp,lineHeight=22.sp,modifier=Modifier.padding(top=18.dp))
    Text("Source text retained for verification",color=Yellow,fontSize=11.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(top=18.dp))
    Text(note.rawText,color=Muted,fontSize=11.sp,lineHeight=17.sp,modifier=Modifier.padding(top=7.dp))
