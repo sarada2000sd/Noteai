@@ -230,7 +230,7 @@ $text"""
   val bitmap=BitmapFactory.decodeByteArray(
    bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample}
   )?:error("Page $pageNumber could not be decoded. Please save it as JPG or PNG and try again.")
-  try{
+  return try{
    val out=ByteArrayOutputStream()
    var quality=82
    bitmap.compress(Bitmap.CompressFormat.JPEG,quality,out)
