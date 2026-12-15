@@ -112,6 +112,7 @@ interface StudyDao {
  @Query("SELECT * FROM daily_quiz_packs WHERE dayKey=:dayKey") fun observeDailyQuizPacks(dayKey:String):Flow<List<DailyQuizPack>>
  @Query("SELECT * FROM daily_quiz_packs WHERE dayKey=:dayKey") suspend fun getDailyQuizPacks(dayKey:String):List<DailyQuizPack>
  @Query("SELECT * FROM daily_quiz_packs WHERE collectionId=:collectionId AND dayKey=:dayKey LIMIT 1") suspend fun getDailyQuizPack(collectionId:Long,dayKey:String):DailyQuizPack?
+ @Query("DELETE FROM daily_quiz_packs WHERE collectionId=:collectionId AND dayKey=:dayKey") suspend fun deleteDailyQuizPack(collectionId:Long,dayKey:String)
  @Query("DELETE FROM daily_quiz_packs") suspend fun clearDailyQuizPacks()
  @Query("SELECT * FROM daily_quiz_packs") suspend fun exportDailyQuizPacks():List<DailyQuizPack>
  @Insert suspend fun restoreDailyQuizPacks(items:List<DailyQuizPack>)
