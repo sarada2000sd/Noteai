@@ -71,6 +71,7 @@ interface StudyDao {
  @Query("DELETE FROM collections WHERE id=:id") suspend fun deleteCollection(id:Long)
  @Query("SELECT * FROM notes WHERE collectionId=:collectionId ORDER BY createdAt DESC") fun observeNotes(collectionId:Long):Flow<List<StudyNote>>
  @Query("SELECT * FROM notes WHERE collectionId=:collectionId ORDER BY createdAt DESC") suspend fun getNotes(collectionId:Long):List<StudyNote>
+ @Query("SELECT * FROM notes ORDER BY createdAt DESC") fun observeAllNotes():Flow<List<StudyNote>>
  @Insert suspend fun addNote(note:StudyNote):Long
  @Update suspend fun updateNote(note:StudyNote)
  @Query("SELECT * FROM notes WHERE id=:noteId LIMIT 1") suspend fun getNote(noteId:Long):StudyNote?
