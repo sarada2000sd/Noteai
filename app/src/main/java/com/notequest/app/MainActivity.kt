@@ -542,23 +542,44 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val bitmap by produceState<android.graphics.Bitmap?>(initialValue=null,key1=uri){
   value=withContext(Dispatchers.IO){
    runCatching{
+    // Decode only a small preview. Notebook originals are decoded separately for AI processing.
     val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-    context.contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,bounds)}
-    var sample=1
-    while(bounds.outWidth/sample>480||bounds.outHeight/sample>480)sample*=2
     context.contentResolver.openInputStream(uri)?.use{input->
-     BitmapFactory.decodeStream(input,null,BitmapFactory.Options().apply{inSampleSize=sample})
+     BitmapFactory.decodeStream(input,null,bounds)
+    }
+    require(bounds.outWidth>0&&bounds.outHeight>0){"Unsupported preview image"}
+    var sample=1
+    while(bounds.outWidth/sample>320||bounds.outHeight/sample>320)sample*=2
+    context.contentResolver.openInputStream(uri)?.use{input->
+     BitmapFactory.decodeStream(
+      input,null,
+      BitmapFactory.Options().apply{
+       inSampleSize=sample
+       inPreferredConfig=android.graphics.Bitmap.Config.RGB_565
+       inDither=true
+      }
+     )
     }
    }.getOrNull()
   }
  }
- DisposableEffect(bitmap){onDispose{bitmap?.recycle()}}
+ // Do not call Bitmap.recycle() here: Compose Image may still retain the bitmap
+ // during recomposition / exit transitions. Let the bitmap be reclaimed by GC.
  Card(colors=CardDefaults.cardColors(containerColor=Panel2),shape=RoundedCornerShape(13.dp),modifier=Modifier.width(112.dp)){
   Box(Modifier.height(124.dp).fillMaxWidth()){
-   if(bitmap!=null){
-    Image(bitmap!!.asImageBitmap(),contentDescription="Selected notebook photo",modifier=Modifier.fillMaxSize())
+   val preview=bitmap
+   if(preview!=null&&!preview.isRecycled){
+    Image(
+     bitmap=preview.asImageBitmap(),
+     contentDescription="Selected notebook photo",
+     modifier=Modifier.fillMaxSize(),
+     contentScale=androidx.compose.ui.layout.ContentScale.Crop,
+     filterQuality=androidx.compose.ui.graphics.FilterQuality.Low
+    )
    }else{
-    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Icon(Icons.Default.Image,null,tint=Muted,modifier=Modifier.size(32.dp))}
+    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+     Icon(Icons.Default.Image,null,tint=Muted,modifier=Modifier.size(32.dp))
+    }
    }
    IconButton(onClick=onRemove,modifier=Modifier.align(Alignment.TopEnd).size(30.dp).background(Panel.copy(alpha=.9f),CircleShape)){
     Icon(Icons.Default.Close,null,tint=Red,modifier=Modifier.size(17.dp))
