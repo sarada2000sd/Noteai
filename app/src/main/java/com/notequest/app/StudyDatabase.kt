@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.Flow
 data class StudyCollection(
  @PrimaryKey(autoGenerate=true) val id:Long=0,
  val name:String,
+ @ColumnInfo(defaultValue="'multiple_choice,true_false,fill_blank,word_order'")
+ val questionTypes:String="multiple_choice,true_false,fill_blank,word_order",
  val createdAt:Long=System.currentTimeMillis()
 )
 
@@ -65,6 +67,8 @@ interface StudyDao {
  @Query("SELECT * FROM collections ORDER BY createdAt DESC") fun observeCollections():Flow<List<StudyCollection>>
  @Query("SELECT * FROM collections ORDER BY createdAt DESC") suspend fun getCollections():List<StudyCollection>
  @Insert suspend fun addCollection(item:StudyCollection):Long
+ @Update suspend fun updateCollection(item:StudyCollection)
+ @Query("SELECT * FROM collections WHERE id=:id LIMIT 1") suspend fun getCollection(id:Long):StudyCollection?
  @Query("DELETE FROM quiz_sessions WHERE collectionId=:id") suspend fun deleteSessionsForCollection(id:Long)
  @Query("DELETE FROM questions WHERE collectionId=:id") suspend fun deleteQuestionsForCollection(id:Long)
  @Query("DELETE FROM notes WHERE collectionId=:id") suspend fun deleteNotesForCollection(id:Long)
@@ -105,7 +109,7 @@ interface StudyDao {
  @Insert suspend fun restoreSessions(items:List<QuizSession>)
 }
 
-@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class],version=3,exportSchema=false)
+@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class],version=4,exportSchema=false)
 abstract class StudyDatabase:RoomDatabase(){
  abstract fun dao():StudyDao
  companion object{
@@ -120,9 +124,14 @@ abstract class StudyDatabase:RoomDatabase(){
     database.execSQL("ALTER TABLE questions ADD COLUMN sourceEvidence TEXT NOT NULL DEFAULT ''")
    }
   }
+  private val MIGRATION_3_4=object:Migration(3,4){
+   override fun migrate(database:SupportSQLiteDatabase){
+    database.execSQL("ALTER TABLE collections ADD COLUMN questionTypes TEXT NOT NULL DEFAULT 'multiple_choice,true_false,fill_blank,word_order'")
+   }
+  }
   fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){
    INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db")
-    .addMigrations(MIGRATION_1_2,MIGRATION_2_3)
+    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4)
     .build().also{INSTANCE=it}
   }
  }
