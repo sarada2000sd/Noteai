@@ -1,0 +1,104 @@
+package com.notequest.app
+
+import android.content.Context
+import androidx.room.*
+import kotlinx.coroutines.flow.Flow
+
+@Entity(tableName="collections")
+data class StudyCollection(
+ @PrimaryKey(autoGenerate=true) val id:Long=0,
+ val name:String,
+ val createdAt:Long=System.currentTimeMillis()
+)
+
+@Entity(tableName="notes", indices=[Index("collectionId")])
+data class StudyNote(
+ @PrimaryKey(autoGenerate=true) val id:Long=0,
+ val collectionId:Long,
+ val title:String,
+ val rawText:String,
+ val fullText:String,
+ val summary:String,
+ val pageCount:Int,
+ val createdAt:Long=System.currentTimeMillis()
+)
+
+@Entity(tableName="questions", indices=[Index("collectionId"),Index("concept")])
+data class StudyQuestion(
+ @PrimaryKey(autoGenerate=true) val id:Long=0,
+ val collectionId:Long,
+ val noteId:Long,
+ val prompt:String,
+ val choicesJson:String,
+ val correctAnswer:String,
+ val explanation:String,
+ val concept:String,
+ val difficulty:String,
+ val type:String,
+ val createdAt:Long=System.currentTimeMillis(),
+ val timesShown:Int=0,
+ val timesCorrect:Int=0,
+ val lastShownAt:Long=0,
+ val nextDueAt:Long=0
+)
+
+@Entity(tableName="quiz_sessions", indices=[Index("collectionId"),Index("dayKey")])
+data class QuizSession(
+ @PrimaryKey(autoGenerate=true) val id:Long=0,
+ val collectionId:Long,
+ val dayKey:String,
+ val questionIdsJson:String,
+ val answersJson:String="{}",
+ val startedAt:Long=System.currentTimeMillis(),
+ val submittedAt:Long=0,
+ val score:Int=0,
+ val total:Int=0,
+ val durationSeconds:Long=0
+)
+
+@Dao
+interface StudyDao {
+ @Query("SELECT * FROM collections ORDER BY createdAt DESC") fun observeCollections():Flow<List<StudyCollection>>
+ @Query("SELECT * FROM collections ORDER BY createdAt DESC") suspend fun getCollections():List<StudyCollection>
+ @Insert suspend fun addCollection(item:StudyCollection):Long
+ @Query("DELETE FROM collections WHERE id=:id") suspend fun deleteCollection(id:Long)
+ @Query("SELECT * FROM notes WHERE collectionId=:collectionId ORDER BY createdAt DESC") fun observeNotes(collectionId:Long):Flow<List<StudyNote>>
+ @Query("SELECT * FROM notes WHERE collectionId=:collectionId ORDER BY createdAt DESC") suspend fun getNotes(collectionId:Long):List<StudyNote>
+ @Insert suspend fun addNote(note:StudyNote):Long
+ @Query("SELECT * FROM questions WHERE collectionId=:collectionId") suspend fun getQuestions(collectionId:Long):List<StudyQuestion>
+ @Insert suspend fun addQuestions(items:List<StudyQuestion>):List<Long>
+ @Query("UPDATE questions SET timesShown=timesShown+1,lastShownAt=:now WHERE id=:id") suspend fun markShown(id:Long,now:Long)
+ @Query("UPDATE questions SET timesCorrect=timesCorrect+:correct,nextDueAt=:due WHERE id=:id") suspend fun recordAnswer(id:Long,correct:Int,due:Long)
+ @Insert suspend fun addSession(session:QuizSession):Long
+ @Query("SELECT * FROM quiz_sessions WHERE id=:id LIMIT 1") suspend fun getSession(id:Long):QuizSession?
+ @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND dayKey=:dayKey AND submittedAt=0 ORDER BY startedAt DESC LIMIT 1") suspend fun getOpenSession(collectionId:Long,dayKey:String):QuizSession?
+ @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND dayKey=:dayKey AND submittedAt>0 LIMIT 1") suspend fun getCompletedToday(collectionId:Long,dayKey:String):QuizSession?
+ @Query("UPDATE quiz_sessions SET answersJson=:answers WHERE id=:id") suspend fun saveAnswers(id:Long,answers:String)
+ @Query("UPDATE quiz_sessions SET submittedAt=:submittedAt,score=:score,total=:total,durationSeconds=:duration WHERE id=:id") suspend fun submitSession(id:Long,submittedAt:Long,score:Int,total:Int,duration:Long)
+ @Query("SELECT * FROM quiz_sessions WHERE submittedAt>0 ORDER BY submittedAt DESC") fun observeCompletedSessions():Flow<List<QuizSession>>
+ @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND submittedAt>0 ORDER BY submittedAt DESC") suspend fun getCompletedSessions(collectionId:Long):List<QuizSession>
+ @Query("SELECT COUNT(*) FROM notes") fun noteCount():Flow<Int>
+ @Query("SELECT COUNT(*) FROM questions") fun questionCount():Flow<Int>
+ @Query("SELECT COUNT(*) FROM quiz_sessions WHERE submittedAt>0") fun quizCount():Flow<Int>
+ @Query("SELECT * FROM collections") suspend fun exportCollections():List<StudyCollection>
+ @Query("SELECT * FROM notes") suspend fun exportNotes():List<StudyNote>
+ @Query("SELECT * FROM questions") suspend fun exportQuestions():List<StudyQuestion>
+ @Query("SELECT * FROM quiz_sessions") suspend fun exportSessions():List<QuizSession>
+ @Query("DELETE FROM quiz_sessions") suspend fun clearSessions()
+ @Query("DELETE FROM questions") suspend fun clearQuestions()
+ @Query("DELETE FROM notes") suspend fun clearNotes()
+ @Query("DELETE FROM collections") suspend fun clearCollections()
+ @Insert suspend fun restoreCollections(items:List<StudyCollection>)
+ @Insert suspend fun restoreNotes(items:List<StudyNote>)
+ @Insert suspend fun restoreQuestions(items:List<StudyQuestion>)
+ @Insert suspend fun restoreSessions(items:List<QuizSession>)
+}
+
+@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class],version=1,exportSchema=false)
+abstract class StudyDatabase:RoomDatabase(){
+ abstract fun dao():StudyDao
+ companion object{
+  @Volatile private var INSTANCE:StudyDatabase?=null
+  fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db").build().also{INSTANCE=it}}
+ }
+}
