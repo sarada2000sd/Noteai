@@ -2,6 +2,10 @@ package com.notequest.app
 
 import android.os.Bundle
 import android.net.Uri
+import android.graphics.BitmapFactory
+import android.content.Intent
+import androidx.core.content.FileProvider
+import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,6 +15,8 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
@@ -18,6 +24,8 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -32,19 +40,34 @@ import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 import java.time.ZoneId
 
 private val Ink=Color(0xFF080808)
-private val Panel=Color(0xFF151515)
-private val Panel2=Color(0xFF202020)
-private val Yellow=Color(0xFFFFD21F)
-private val White=Color(0xFFF5F5F2)
-private val Muted=Color(0xFF9A9A96)
-private val Green=Color(0xFF70D69A)
-private val Red=Color(0xFFFF827C)
+private var ScreenBg by mutableStateOf(Color(0xFF080808))
+private var Panel by mutableStateOf(Color(0xFF151515))
+private var Panel2 by mutableStateOf(Color(0xFF202020))
+private var Yellow by mutableStateOf(Color(0xFFFFD21F))
+private var White by mutableStateOf(Color(0xFFF5F5F2))
+private var Muted by mutableStateOf(Color(0xFF9A9A96))
+private var Green by mutableStateOf(Color(0xFF70D69A))
+private var Red by mutableStateOf(Color(0xFFFF827C))
+private fun applySystemPalette(dark:Boolean){
+ ScreenBg=if(dark)Color(0xFF080808) else Color(0xFFF5F5F2)
+ Panel=if(dark)Color(0xFF151515) else Color(0xFFFFFFFF)
+ Panel2=if(dark)Color(0xFF202020) else Color(0xFFE9E9E5)
+ Yellow=if(dark)Color(0xFFFFD21F) else Color(0xFFD5A900)
+ White=if(dark)Color(0xFFF5F5F2) else Color(0xFF171717)
+ Muted=if(dark)Color(0xFF9A9A96) else Color(0xFF686862)
+ Green=if(dark)Color(0xFF70D69A) else Color(0xFF147A42)
+ Red=if(dark)Color(0xFFFF827C) else Color(0xFFC62828)
+}
 
 class MainActivity:ComponentActivity(){
  override fun onCreate(savedInstanceState:Bundle?){
@@ -53,8 +76,19 @@ class MainActivity:ComponentActivity(){
   val vault=LocalVault(this)
   val router=ModelRouter(this)
   setContent {
-   MaterialTheme(colorScheme=darkColorScheme(primary=Yellow,onPrimary=Ink,secondary=Yellow,background=Ink,surface=Panel,onSurface=White,surfaceVariant=Panel2,onSurfaceVariant=Muted)){
-    Surface(Modifier.fillMaxSize(),color=Ink){NoteQuestApp(db,vault,router,this)}
+   val dark=androidx.compose.foundation.isSystemInDarkTheme()
+   SideEffect {
+    applySystemPalette(dark)
+    window.statusBarColor=if(dark)android.graphics.Color.BLACK else android.graphics.Color.rgb(245,245,242)
+    window.navigationBarColor=if(dark)android.graphics.Color.BLACK else android.graphics.Color.rgb(245,245,242)
+    val controller=androidx.core.view.WindowCompat.getInsetsController(window,window.decorView)
+    controller.isAppearanceLightStatusBars=!dark
+    controller.isAppearanceLightNavigationBars=!dark
+   }
+   val scheme=if(dark) darkColorScheme(primary=Yellow,onPrimary=Ink,secondary=Yellow,background=ScreenBg,surface=Panel,onSurface=White,surfaceVariant=Panel2,onSurfaceVariant=Muted)
+    else lightColorScheme(primary=Ink,onPrimary=Color.White,secondary=Yellow,background=ScreenBg,surface=Panel,onSurface=White,surfaceVariant=Panel2,onSurfaceVariant=Muted)
+   MaterialTheme(colorScheme=scheme){
+    Surface(Modifier.fillMaxSize(),color=ScreenBg){NoteQuestApp(db,vault,router,this)}
    }
   }
  }
