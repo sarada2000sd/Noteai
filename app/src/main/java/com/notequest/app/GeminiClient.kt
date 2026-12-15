@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 
 enum class AiTask(val key:String){IMAGE_READING("image_reading"),NOTE_ANALYSIS("note_analysis"),QUESTION_GENERATION("question_generation"),EXPLANATION("explanation")}
 
-data class NoteAnalysis(val title:String,val fullNote:String,val summary:String)
+data class NoteAnalysis(val title:String,val fullNote:String,val summary:String,val analysisCompleted:Boolean=true)
 data class GeneratedQuestion(val prompt:String,val choices:List<String>,val answer:String,val explanation:String,val concept:String,val difficulty:String,val type:String)
 
 class ModelRouter(context:Context){
@@ -131,8 +131,13 @@ $text"""
 
  private suspend fun generate(task:AiTask,prompt:String,image:ByteArray?=null,mimeType:String?=null):Result<String> = withContext(Dispatchers.IO){runCatching{
   require(apiKey.isNotBlank()){"Add your Gemini API key in Settings."}
-  val available=router?.cachedModels().orEmpty()
-  val candidates=router?.candidates(task,available).orEmpty().ifEmpty { listOf("gemini-2.0-flash") }
+  var available=router?.cachedModels().orEmpty()
+  if(available.isEmpty()&&router!=null){
+   available=listModels().getOrThrow()
+   router.saveModels(available)
+  }
+  val candidates=router?.candidates(task,available).orEmpty()
+  require(candidates.isNotEmpty()){"No compatible Gemini models found. Refresh the model list in Settings."}
   var lastError:Exception?=null
   for(model in candidates.take(3)){
    try{
@@ -169,17 +174,18 @@ $text"""
   require(uris.isNotEmpty()){"Select at least one notebook image."}
   val raw=StringBuilder()
   uris.forEachIndexed{index,uri->
-   onProgress(index,uris.size,"Reading page ${index+1} of ${uris.size}")
+   withContext(Dispatchers.Main){onProgress(index,uris.size,"Reading page ${index+1} of ${uris.size}")}
    val input=context.contentResolver.openInputStream(uri)?:error("Cannot open selected image ${index+1}.")
    val bytes=input.use{it.readBytes()}
    val image=downscale(bytes)
    val mime=if(image.size>0)"image/jpeg" else "image/jpeg"
    val page=extractPage(image,mime).getOrThrow()
    raw.append("\n\n--- Page ${index+1} ---\n").append(page)
-   onProgress(index+1,uris.size,"Read ${index+1} of ${uris.size} pages")
+   withContext(Dispatchers.Main){onProgress(index+1,uris.size,"Read ${index+1} of ${uris.size} pages")}
   }
-  val analysis=analyzeNotes(raw.toString()).getOrThrow()
-  raw.toString() to analysis
+  val rawText=raw.toString()
+  val analysis=analyzeNotes(rawText).getOrElse{NoteAnalysis("Unprocessed extraction",rawText,"AI organization did not complete. The original extracted text has been retained. Retry analysis when the connection is available.",false)}
+  rawText to analysis
  }}
  private fun downscale(bytes:ByteArray):ByteArray{
   val options=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
