@@ -23,6 +23,8 @@ data class GeneratedQuestion(val prompt:String,val choices:List<String>,val answ
 class ModelRouter(context:Context){
  private val prefs=context.getSharedPreferences("ai_settings",Context.MODE_PRIVATE)
  fun strategy()=prefs.getString("strategy","Auto")?:"Auto"
+ fun questionCount()=prefs.getInt("question_count",20).coerceIn(5,40)
+ fun setQuestionCount(value:Int){prefs.edit().putInt("question_count",value.coerceIn(5,40)).apply()}
  fun selected()=prefs.getString("selected_model","")?:""
  fun setStrategy(value:String){prefs.edit().putString("strategy",value).apply()}
  fun setSelected(value:String){prefs.edit().putString("selected_model",value).apply()}
@@ -34,21 +36,16 @@ class ModelRouter(context:Context){
   val manual=selected()
   val last=last(task)
   val mode=strategy()
-  val base=if(mode=="Manual"&&manual.isNotBlank()) listOf(manual)+available.filter{it!=manual}
-   else if(mode=="Last successful"&&last.isNotBlank()) listOf(last)+available.filter{it!=last}
-   else if(last.isNotBlank()) listOf(last)+available.filter{it!=last} else available
-  return base.distinct().sortedBy { name->
-   val n=name.lowercase()
-   when{
-    n.contains("flash-lite")->0
-    n.contains("flash") ->1
-    n.contains("pro")->2
-    else->3
+  if(mode=="Manual"&&manual.isNotBlank())return (listOf(manual)+available.filter{it!=manual}).distinct()
+  if(mode=="Last successful"&&last.isNotBlank())return (listOf(last)+available.filter{it!=last}).distinct()
+  val sorted=available.sortedBy{m->
+   val n=m.lowercase()
+   when(task){
+    AiTask.IMAGE_READING,AiTask.NOTE_ANALYSIS->when{n.contains("pro")->0;n.contains("flash")&&!n.contains("lite")->1;n.contains("lite")->2;else->3}
+    else->when{n.contains("flash-lite")->0;n.contains("flash")->1;n.contains("pro")->2;else->3}
    }
-  }.let { ordered ->
-   val priority=when(task){AiTask.IMAGE_READING,AiTask.NOTE_ANALYSIS->listOf("pro","flash","flash-lite");else->listOf("flash-lite","flash","pro")}
-   ordered.sortedBy{m->priority.indexOfFirst{m.lowercase().contains(it)}.let{if(it<0)99 else it}}
   }
+  return (if(last.isNotBlank())listOf(last)+sorted.filter{it!=last}else sorted).distinct()
  }
 }
 
