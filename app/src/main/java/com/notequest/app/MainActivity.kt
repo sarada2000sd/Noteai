@@ -328,8 +328,9 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   resultSession=dao.getSession(session.id);resultQuestions=activeQuestions;resultAnswers=answers.toMap();activeSession=null;page="Results"
  }
 
- Scaffold(
-  containerColor=Ink,
+ Box(Modifier.fillMaxSize()) {
+  Scaffold(
+  containerColor=ScreenBg,
   bottomBar={
    if(page !in listOf("QuizRun","Results","NoteDetail")){
     NavigationBar(containerColor=Panel,contentColor=White,tonalElevation=0.dp){
@@ -401,7 +402,30 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    }
   }
  }
- if(toast.isNotBlank())Snackbar(modifier=Modifier.padding(12.dp),containerColor=Panel2,contentColor=White){Text(toast)}
+ AnimatedVisibility(
+  visible=toast.isNotBlank(),
+  enter=slideInVertically(initialOffsetY={it})+fadeIn(tween(170)),
+  exit=slideOutVertically(targetOffsetY={it})+fadeOut(tween(150)),
+  modifier=Modifier.align(Alignment.BottomCenter).padding(horizontal=16.dp).padding(bottom=86.dp)
+ ){
+  Surface(modifier=Modifier.fillMaxWidth(.96f),shape=RoundedCornerShape(16.dp),color=Panel2,shadowElevation=8.dp){
+   Row(Modifier.padding(horizontal=15.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
+    Icon(Icons.Default.Info,null,tint=Yellow,modifier=Modifier.size(18.dp))
+    Text(toast,color=White,fontSize=13.sp,lineHeight=18.sp,modifier=Modifier.padding(start=10.dp))
+   }
+  }
+ }
+ if(showPhotoQueue){
+  PhotoQueueDialog(
+   uris=photoQueue,
+   onCamera={openCameraForQueue()},
+   onGallery={galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},
+   onRemove={uri->photoQueue=photoQueue.filterNot{it==uri};cameraTempFiles.remove(uri.toString())?.delete()},
+   onDone={val selected=photoQueue.toList();showPhotoQueue=false;startPhotoProcessing(selected)},
+   onCancel={cancelPhotoQueue()}
+  )
+ }
+ }
 }
 
 @Composable private fun ScreenTitle(title:String,subtitle:String){
