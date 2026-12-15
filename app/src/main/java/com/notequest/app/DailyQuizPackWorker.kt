@@ -60,8 +60,9 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    val allQuestions=dao.getQuestions(collectionId)
    var allowed=allQuestions.filter{it.type in enabledTypes}
    var selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
+   fun missingTypes():Set<String> = enabledTypes-allowed.map{it.type}.toSet()
 
-   if(selected.size<requested){
+   if(selected.size<requested||missingTypes().isNotEmpty()){
     val missing=requested-selected.size
     update("WORKING",25,"Preparing more questions for the enabled formats…",actual=selected.size)
     val apiKey=LocalVault(applicationContext).read()
@@ -77,9 +78,10 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     var lastGenerationError=""
     var generatedAny=false
     for((noteIndex,note) in orderedNotes.withIndex()){
-     if(selected.size>=requested)break
-     val stillMissing=requested-selected.size
-     val generationCount=(stillMissing+3).coerceIn(6,24)
+     if(selected.size>=requested&&missingTypes().isEmpty())break
+     val stillMissing=(requested-selected.size).coerceAtLeast(0)
+     val typesToGenerate=missingTypes().ifEmpty{enabledTypes}
+     val generationCount=(stillMissing+typesToGenerate.size*2+3).coerceIn(6,24)
      val generationProgress=42+((noteIndex.toFloat()/orderedNotes.size.coerceAtLeast(1))*30f).toInt()
      update(
       "WORKING",generationProgress,
@@ -87,7 +89,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
       actual=selected.size
      )
      val generated=client.generateQuestions(
-      collectionId,note.id,note.fullText,generationCount,enabledTypes
+      collectionId,note.id,note.fullText,generationCount,typesToGenerate
      )
      if(generated.isFailure){
       lastGenerationError=generated.exceptionOrNull()?.message?:"Question generation failed."
@@ -129,10 +131,12 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     update("WORKING",78,"Balancing questions across the enabled formats…",actual=selected.size)
    }
 
-   if(selected.size<requested){
+   val missingAtEnd=missingTypes()
+   if(selected.size<requested||missingAtEnd.isNotEmpty()){
+    val detail=if(missingAtEnd.isNotEmpty())"No valid questions were available for: ${missingAtEnd.joinToString(", ")}." else "Only ${selected.size}/$requested distinct questions are available."
     update(
      "FAILED",0,
-     "Only ${selected.size}/$requested distinct questions are available for the selected formats. Add more notes or enable more question types, then retry.",
+     "$detail Add more notes or enable other question types, then retry.",
      actual=selected.size
     )
     return@withContext Result.failure()
