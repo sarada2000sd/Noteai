@@ -111,14 +111,19 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      val pair=result.getOrThrow()
      processStage="Saving notes";processMessage="Saving original extraction and complete study notes";processProgress=0.84f
      val noteId=dao.addNote(StudyNote(collectionId=selectedCollection.id,title=pair.second.title,rawText=pair.first,fullText=pair.second.fullNote,summary=pair.second.summary,pageCount=uris.size))
-     processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
-     val bankResult=GeminiClient(vault.read(),router).generateQuestions(selectedCollection.id,noteId,pair.second.fullNote)
-     if(bankResult.isSuccess){
+     if(!pair.second.analysisCompleted){
+      toast="Raw text saved. AI organization can be retried when online."
+      processStage="Saved raw text";processMessage="Original extraction is safe on this device";processProgress=1f
+     }else{
+      processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
+      val bankResult=GeminiClient(vault.read(),router).generateQuestions(selectedCollection.id,noteId,pair.second.fullNote)
+      if(bankResult.isSuccess){
       val bank=bankResult.getOrThrow().map{q->StudyQuestion(collectionId=selectedCollection.id,noteId=noteId,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,concept=q.concept,difficulty=q.difficulty,type=q.type)}
       if(bank.isNotEmpty())dao.addQuestions(bank)
       toast="Notes saved. " + bank.size + " questions added."
-     }else toast="Notes saved. Question generation can be retried later."
-     processStage="Completed";processMessage="Your notes are saved on this device";processProgress=1f
+      }else toast="Notes saved. Question generation can be retried later."
+      processStage="Completed";processMessage="Your notes are saved on this device";processProgress=1f
+     }
     }else{
      processStage="Could not complete";processMessage=result.exceptionOrNull()?.message?:"Image processing failed"
      toast="Processing failed. Your photos remain in your gallery."
@@ -237,6 +242,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      else->SettingsScreen(key,{key=it},modelStrategy,{modelStrategy=it;router.setStrategy(it)},selectedModel,{selectedModel=it;router.setSelected(it)},modelList,modelSearch,{modelSearch=it},apiStatus,busy,{
       scope.launch{
        busy=true;apiStatus="Checking API key and discovering compatible models…"
+       vault.save(key)
        val result=GeminiClient(vault.read(),router).listModels()
        if(result.isSuccess){modelList=result.getOrThrow();router.saveModels(modelList);apiStatus="Connection successful. "+modelList.size+" models available."}
        else apiStatus=result.exceptionOrNull()?.message?:"Connection failed"
