@@ -254,7 +254,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
         toast="AI notes refreshed successfully."
        }else toast="Analysis failed: "+(analysis.exceptionOrNull()?.message?:"Unknown error")
       }
-     }
+     })
      "Quiz"->QuizHomeScreen(collections,selectedCollectionId,{selectedCollectionId=it},questionCount,quizMessage,{quizMessage=""},{scope.launch{collections.firstOrNull{it.id==selectedCollectionId}?.let{startQuiz(it)}}})
      "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,{questionIndex=it},{scope.launch{activeSession?.let{s->dao.saveAnswers(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString())}}},{scope.launch{submitQuiz()}})
      "Results"->ResultsScreen(resultSession,resultQuestions,resultAnswers,{page="Progress"})
