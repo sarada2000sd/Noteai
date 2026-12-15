@@ -11,7 +11,7 @@ object QuestionSelector {
   val remaining=bank.toMutableList()
   val seenInPack=mutableSetOf<String>()
   while(chosen.size<requested&&remaining.isNotEmpty()){
-   val candidates=remaining.filter{candidate->normalize(candidate.prompt) !in seenInPack && chosen.none{isNearDuplicate(candidate.prompt,it.prompt)}}
+   val candidates=remaining.filter{candidate->normalize(candidate.prompt) !in seenInPack && chosen.none{isSimilarQuestion(candidate.prompt,it.prompt)}}
    if(candidates.isEmpty())break
    val weighted=candidates.map{q->q to weight(q,bank,now)}
    val sum=weighted.sumOf{it.second}
@@ -37,7 +37,7 @@ object QuestionSelector {
   return max(0.1,(1.0+unseen+weakness+due+coverage*2.4)*recency*difficulty)
  }
  fun normalize(s:String)=s.lowercase().replace(Regex("[^\\p{L}\\p{N}]+")," ").trim().replace(Regex("\\s+")," ")
- private fun isNearDuplicate(a:String,b:String):Boolean{
+ fun isSimilarQuestion(a:String,b:String):Boolean{
   val x=normalize(a).split(" ").filter{it.length>2}.toSet()
   val y=normalize(b).split(" ").filter{it.length>2}.toSet()
   if(x.isEmpty()||y.isEmpty())return normalize(a)==normalize(b)
