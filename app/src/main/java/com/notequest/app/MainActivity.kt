@@ -1035,22 +1035,42 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
  items:List<StudyCollection>,
  questionCounts:Map<Long,Int>,
  requestedCount:Int,
+ dailyPacks:List<DailyQuizPack>,
+ completed:List<QuizSession>,
+ currentDay:String,
+ dailyCandidates:Int,
+ dailyEligible:Int,
+ dailyReady:Int,
+ dailyProgress:Int,
+ dailyRunning:Boolean,
+ dailyFailure:String,
  message:String,
  onDismiss:()->Unit,
+ onBuildDaily:()->Unit,
  onStart:(StudyCollection)->Unit
 ){
+ val packByCollection=dailyPacks.associateBy{it.collectionId}
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-  ScreenTitle("Daily quiz","Start a mixed quiz from any collection.")
+  ScreenTitle("Daily quiz","Complete today's prepared pack for each chat.")
+  DailyPackActionCard(dailyCandidates,dailyEligible,dailyReady,dailyProgress,dailyRunning,dailyFailure,onBuildDaily)
   if(items.isEmpty()){
    EmptyCard("No collections yet","Create a collection and add notebook photos to build a question bank.")
   }else{
    items.forEach{collection->
-    val available=questionCounts[collection.id]?:0
-    Card(
-     colors=CardDefaults.cardColors(containerColor=Panel),
-     shape=RoundedCornerShape(19.dp),
-     modifier=Modifier.fillMaxWidth()
-    ){
+    val pack=packByCollection[collection.id]
+    val completedToday=completed.any{it.collectionId==collection.id&&it.dayKey==currentDay&&it.submittedAt>0}
+    val bankCount=questionCounts[collection.id]?:0
+    val canStart=pack?.status=="READY"&&!completedToday
+    val statusText=when{
+     completedToday->"Completed for today"
+     pack?.status=="READY"->"${pack.actualCount} questions ready"
+     pack?.status=="WORKING"->"Preparing today's pack · ${pack.progress}%"
+     pack?.status=="QUEUED"->"Waiting to prepare today's pack"
+     pack?.status=="FAILED"->"Pack needs a retry"
+     bankCount==0->"No saved questions yet"
+     else->"Waiting for Today Quiz Pack"
+    }
+    Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(19.dp),modifier=Modifier.fillMaxWidth()){
      Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
       Row(verticalAlignment=Alignment.CenterVertically){
        Box(Modifier.size(40.dp).background(Yellow.copy(alpha=.13f),RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){
@@ -1058,26 +1078,36 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
        }
        Column(Modifier.weight(1f).padding(start=11.dp)){
         Text(collection.name,color=White,fontWeight=FontWeight.Bold,fontSize=15.sp)
-        Text(
-         if(available==0)"Question bank is empty" else "$available questions available",
-         color=Muted,fontSize=11.sp,modifier=Modifier.padding(top=3.dp)
-        )
+        Text(statusText,color=if(completedToday)Green else Muted,fontSize=11.sp,modifier=Modifier.padding(top=3.dp))
        }
-       Text("$requestedCount",fontSize=18.sp,fontWeight=FontWeight.Bold,color=Yellow)
+       Text("${pack?.actualCount?:requestedCount}",fontSize=18.sp,fontWeight=FontWeight.Bold,color=Yellow)
       }
-      Text(
-       "Mixed questions · No topic labels · Answers shown after submission",
-       color=Muted,fontSize=10.sp,lineHeight=14.sp
-      )
+      when(pack?.status){
+       "WORKING","QUEUED"->LinearProgressIndicator(
+        progress={(pack.progress.coerceIn(0,100))/100f},
+        modifier=Modifier.fillMaxWidth(),color=Green,trackColor=Panel2
+       )
+       "FAILED"->Text(pack.message,fontSize=10.sp,color=Red,lineHeight=14.sp)
+       "READY"->Text(
+        "Mixed questions · Selected formats only · Answers shown after submission",
+        color=Muted,fontSize=10.sp,lineHeight=14.sp
+       )
+      }
       Button(
        onClick={onStart(collection)},
-       enabled=available>0,
+       enabled=canStart,
        modifier=Modifier.fillMaxWidth().height(47.dp),
        colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),
        shape=RoundedCornerShape(13.dp)
       ){
-       Icon(Icons.Default.PlayArrow,null)
-       Text("  Start quiz",fontWeight=FontWeight.Bold)
+       Icon(if(completedToday)Icons.Default.CheckCircle else Icons.Default.PlayArrow,null)
+       Text(
+        when{
+         completedToday->"  Completed for today"
+         pack?.status=="READY"->"  Start / resume quiz"
+         else->"  Waiting for daily pack"
+        },fontWeight=FontWeight.Bold
+       )
       }
      }
     }
