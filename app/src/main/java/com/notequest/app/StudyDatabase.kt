@@ -2,6 +2,8 @@ package com.notequest.app
 
 import android.content.Context
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName="collections")
@@ -20,7 +22,7 @@ data class StudyNote(
  val fullText:String,
  val summary:String,
  val pageCount:Int,
- val analysisComplete:Boolean=true,
+ @ColumnInfo(defaultValue="1") val analysisComplete:Boolean=true,
  val createdAt:Long=System.currentTimeMillis()
 )
 
@@ -33,7 +35,7 @@ data class StudyQuestion(
  val choicesJson:String,
  val correctAnswer:String,
  val explanation:String,
- val sourceEvidence:String="",
+ @ColumnInfo(defaultValue="''") val sourceEvidence:String="",
  val concept:String,
  val difficulty:String,
  val type:String,
@@ -72,8 +74,8 @@ interface StudyDao {
  @Query("SELECT COUNT(*) FROM questions WHERE noteId=:noteId") suspend fun countQuestionsForNote(noteId:Long):Int
  @Query("SELECT * FROM questions WHERE collectionId=:collectionId") suspend fun getQuestions(collectionId:Long):List<StudyQuestion>
  @Insert suspend fun addQuestions(items:List<StudyQuestion>):List<Long>
- @Query("UPDATE questions SET timesShown=timesShown+1,lastShownAt=:now WHERE id=:id") suspend fun markShown(id:Long,now:Long)
- @Query("UPDATE questions SET timesCorrect=timesCorrect+:correct,nextDueAt=:due WHERE id=:id") suspend fun recordAnswer(id:Long,correct:Int,due:Long)
+ @Query("UPDATE questions SET lastShownAt=:now WHERE id=:id") suspend fun markShown(id:Long,now:Long)
+ @Query("UPDATE questions SET timesShown=timesShown+1,timesCorrect=timesCorrect+:correct,nextDueAt=:due WHERE id=:id") suspend fun recordAnswer(id:Long,correct:Int,due:Long)
  @Insert suspend fun addSession(session:QuizSession):Long
  @Query("SELECT * FROM quiz_sessions WHERE id=:id LIMIT 1") suspend fun getSession(id:Long):QuizSession?
  @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND submittedAt=0 ORDER BY startedAt DESC LIMIT 1") suspend fun getLatestOpenSession(collectionId:Long):QuizSession?
@@ -104,6 +106,20 @@ abstract class StudyDatabase:RoomDatabase(){
  abstract fun dao():StudyDao
  companion object{
   @Volatile private var INSTANCE:StudyDatabase?=null
-  fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db").fallbackToDestructiveMigration().build().also{INSTANCE=it}}
+  private val MIGRATION_1_2=object:Migration(1,2){
+   override fun migrate(database:SupportSQLiteDatabase){
+    database.execSQL("ALTER TABLE notes ADD COLUMN analysisComplete INTEGER NOT NULL DEFAULT 1")
+   }
+  }
+  private val MIGRATION_2_3=object:Migration(2,3){
+   override fun migrate(database:SupportSQLiteDatabase){
+    database.execSQL("ALTER TABLE questions ADD COLUMN sourceEvidence TEXT NOT NULL DEFAULT ''")
+   }
+  }
+  fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){
+   INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db")
+    .addMigrations(MIGRATION_1_2,MIGRATION_2_3)
+    .build().also{INSTANCE=it}
+  }
  }
 }
