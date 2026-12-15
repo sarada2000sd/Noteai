@@ -162,8 +162,9 @@ $text"""
   var lastError:Exception?=null
   for(model in candidates.take(3)){
    try{
-    val parts=JSONArray().put(JSONObject().put("text",prompt))
+    val parts=JSONArray()
     if(image!=null)parts.put(JSONObject().put("inlineData",JSONObject().put("mimeType",mimeType?:"image/jpeg").put("data",android.util.Base64.encodeToString(image,android.util.Base64.NO_WRAP))))
+    parts.put(JSONObject().put("text",prompt))
     val content=JSONObject().put("role","user").put("parts",parts)
     val body=JSONObject().put("contents",JSONArray().put(content)).put("generationConfig",JSONObject().put("temperature",0.2).put("maxOutputTokens",8192))
     if(task==AiTask.NOTE_ANALYSIS||task==AiTask.QUESTION_GENERATION)body.getJSONObject("generationConfig").put("responseMimeType","application/json")
