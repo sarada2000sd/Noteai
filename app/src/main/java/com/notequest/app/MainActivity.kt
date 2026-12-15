@@ -143,12 +143,27 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  var questionCount by remember{mutableIntStateOf(router.questionCount())}
  var currentDay by remember{mutableStateOf(LocalDate.now(ZoneId.of("Asia/Colombo")).toString())}
  val selectedCollection=collections.firstOrNull{it.id==selectedCollectionId}
- val selectedNote=allNotes.firstOrNull{it.id==selectedNoteId}
  val notes by remember(selectedCollectionId){dao.observeNotes(selectedCollectionId)}.collectAsState(initial=emptyList())
  val allNotes by dao.observeAllNotes().collectAsState(initial=emptyList())
+ val selectedNote=allNotes.firstOrNull{it.id==selectedNoteId}
  val allQuestions by dao.observeAllQuestions().collectAsState(initial=emptyList())
  val todayDailyPacks by remember(currentDay){dao.observeDailyQuizPacks(currentDay)}.collectAsState(initial=emptyList())
  var questionCounts by remember{mutableStateOf<Map<Long,Int>>(emptyMap())}
+ val photoSessionUsedToday=notes.any{note->
+  note.analysisComplete&&Instant.ofEpochMilli(note.createdAt).atZone(ZoneId.of("Asia/Colombo")).toLocalDate().toString()==currentDay
+ }
+ val eligibleDailyCollections=collections.filter{collection->
+  collection.questionTypes.split(",").any{it.isNotBlank()}&&allNotes.any{it.collectionId==collection.id&&it.analysisComplete&&it.fullText.isNotBlank()}
+ }
+ val dailyPackMap=todayDailyPacks.associateBy{it.collectionId}
+ val dailyPackCandidates=eligibleDailyCollections.filter{collection->
+  dailyPackMap[collection.id]?.status !in setOf("READY","QUEUED","WORKING")
+ }
+ val dailyPackRunning=todayDailyPacks.any{it.status=="QUEUED"||it.status=="WORKING"}
+ val dailyPackProgress=if(eligibleDailyCollections.isEmpty())0 else
+  (eligibleDailyCollections.sumOf{collection->dailyPackMap[collection.id]?.progress?:0}/eligibleDailyCollections.size).coerceIn(0,100)
+ val dailyPackReadyCount=eligibleDailyCollections.count{dailyPackMap[it.id]?.status=="READY"}
+ val dailyPackFailure=todayDailyPacks.firstOrNull{it.status=="FAILED"}?.message.orEmpty()
 
  val galleryPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)){uris:List<Uri>->
   if(uris.isNotEmpty()){
@@ -269,13 +284,23 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   key=vault.read()
   router.fallbackNotice={message->toast=message}
  }
+ LaunchedEffect(Unit){
+  val zone=ZoneId.of("Asia/Colombo")
+  while(true){
+   val now=java.time.ZonedDateTime.now(zone)
+   val nextMidnight=now.toLocalDate().plusDays(1).atStartOfDay(zone)
+   val wait=java.time.Duration.between(now,nextMidnight).toMillis().coerceAtLeast(1000L)
+   kotlinx.coroutines.delay(wait)
+   currentDay=LocalDate.now(zone).toString()
+  }
+ }
  LaunchedEffect(collections,questionCountTotal){
   questionCounts=collections.associate{collection->
    collection.id to dao.getQuestions(collection.id).count{it.type in collection.questionTypes.split(",").map(String::trim).toSet()}
   }
  }
  LaunchedEffect(collections){if(selectedCollectionId==0L&&collections.isNotEmpty())selectedCollectionId=collections.first().id}
- LaunchedEffect(key,collections){if(key.isNotBlank()&&key==vault.read()){for(collection in collections){for(note in dao.getNotes(collection.id)){if(note.analysisComplete&&dao.countQuestionsForNote(note.id)==0)QuestionBankWorker.schedule(activity,collection.id,note.id)}}}}
+
  LaunchedEffect(toast){if(toast.isNotBlank()){kotlinx.coroutines.delay(2000);if(toast.isNotBlank())toast=""}}
 
  BackHandler(enabled=page!="Home"){
