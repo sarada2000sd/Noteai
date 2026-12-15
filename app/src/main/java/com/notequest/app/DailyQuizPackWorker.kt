@@ -72,7 +72,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
     val client=GeminiClient(apiKey,ModelRouter(applicationContext))
     val orderedNotes=notes.sortedBy{note->
-     existing.count{it.noteId==note.id}
+     allQuestions.count{it.noteId==note.id}
     }
     var lastGenerationError=""
     var generatedAny=false
