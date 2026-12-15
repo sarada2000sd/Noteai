@@ -369,7 +369,9 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
         dao.updateNote(updated);selectedNote=updated
         val generated=GeminiClient(vault.read(),router).generateQuestions(updated.collectionId,updated.id,updated.fullText)
         if(generated.isSuccess){
-         val bank=generated.getOrThrow().map{q->StudyQuestion(collectionId=updated.collectionId,noteId=updated.id,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,concept=q.concept,difficulty=q.difficulty,type=q.type)}
+         val existing=dao.getQuestions(updated.collectionId)
+         val bank=generated.getOrThrow().map{q->StudyQuestion(collectionId=updated.collectionId,noteId=updated.id,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,difficulty=q.difficulty,type=q.type)}
+          .filter{candidate->existing.none{QuestionSelector.isSimilarQuestion(candidate.prompt,it.prompt)}}
          if(bank.isNotEmpty())dao.addQuestions(bank)
          else QuestionBankWorker.schedule(activity,updated.collectionId,updated.id)
         }else QuestionBankWorker.schedule(activity,updated.collectionId,updated.id)
@@ -672,7 +674,8 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
  Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
   Row(verticalAlignment=Alignment.CenterVertically){IconButton(onClick=onBack){Icon(Icons.Default.ArrowBack,null,tint=White)};Text("Study note",fontSize=22.sp,fontWeight=FontWeight.Bold,color=White)}
   if(note!=null)Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom=24.dp)){
-   Text(note.title,fontSize=25.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(vertical=12.dp))
+   Text(note.title,fontSize=25.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=12.dp,bottom=5.dp))
+   Text("Added ${formatNoteDate(note.createdAt)}",fontSize=11.sp,color=Yellow,modifier=Modifier.padding(bottom=12.dp))
    Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text("OVERVIEW",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.3.sp,color=Yellow);Text(note.summary,color=White,fontSize=13.sp,modifier=Modifier.padding(top=8.dp))}}
    if(!note.analysisComplete){
     Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(14.dp),modifier=Modifier.padding(top=12.dp)){
