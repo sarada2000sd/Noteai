@@ -337,7 +337,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       if(selectedNote?.collectionId==c.id)selectedNote=null
       toast="Collection deleted."
      }})
-     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,{photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}})
+     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,{photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}},{startPhotoProcessing(photoQueue.toList())})
      "Summary"->SummaryScreen(collections,selectedCollectionId,{selectedCollectionId=it},notes,{note->selectedNote=note;page="NoteDetail"})
      "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"},{note->
       scope.launch{
@@ -423,7 +423,95 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   )
  }
 }
-@Composable private fun CollectionScreen(collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onQuiz:()->Unit){
+@Composable private fun PhotoQueueDialog(
+ uris:List<Uri>,
+ onCamera:()->Unit,
+ onGallery:()->Unit,
+ onRemove:(Uri)->Unit,
+ onDone:()->Unit,
+ onCancel:()->Unit
+){
+ Dialog(onDismissRequest=onCancel,properties=DialogProperties(usePlatformDefaultWidth=false)){
+  Surface(
+   modifier=Modifier.fillMaxWidth().padding(horizontal=18.dp).heightIn(max=620.dp),
+   shape=RoundedCornerShape(24.dp),
+   color=Panel,
+   tonalElevation=8.dp
+  ){
+   Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(13.dp)){
+    Row(verticalAlignment=Alignment.CenterVertically){
+     Column(Modifier.weight(1f)){
+      Text("Add notebook photos",fontSize=20.sp,fontWeight=FontWeight.Bold,color=White)
+      Text("Capture new pages or choose existing photos.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=3.dp))
+     }
+     IconButton(onClick=onCancel){Icon(Icons.Default.Close,null,tint=Muted)}
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+     Button(onClick=onCamera,modifier=Modifier.weight(1f),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp)){
+      Icon(Icons.Default.CameraAlt,null);Text("  Camera")
+     }
+     OutlinedButton(onClick=onGallery,modifier=Modifier.weight(1f),colors=ButtonDefaults.outlinedButtonColors(contentColor=White),shape=RoundedCornerShape(13.dp)){
+      Icon(Icons.Default.PhotoLibrary,null);Text("  Gallery")
+     }
+    }
+    Row(verticalAlignment=Alignment.CenterVertically){
+     Text("Selected photos",fontWeight=FontWeight.SemiBold,color=White)
+     Spacer(Modifier.weight(1f))
+     Text("${uris.size} / 12",fontSize=11.sp,color=Muted)
+    }
+    if(uris.isEmpty()){
+     Box(Modifier.fillMaxWidth().height(132.dp).background(Panel2,RoundedCornerShape(16.dp)),contentAlignment=Alignment.Center){
+      Column(horizontalAlignment=Alignment.CenterHorizontally){
+       Icon(Icons.Default.AddPhotoAlternate,null,tint=Muted,modifier=Modifier.size(30.dp))
+       Text("No photos added yet",fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=7.dp))
+      }
+     }
+    }else{
+     LazyRow(horizontalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(vertical=2.dp)){
+      items(uris,key={it.toString()}){uri->PhotoQueuePreview(uri){onRemove(uri)}}
+     }
+    }
+    Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+     OutlinedButton(onClick=onCancel,modifier=Modifier.weight(1f),shape=RoundedCornerShape(13.dp),colors=ButtonDefaults.outlinedButtonColors(contentColor=White)){
+      Text("Cancel")
+     }
+     Button(onClick=onDone,enabled=uris.isNotEmpty(),modifier=Modifier.weight(1f),shape=RoundedCornerShape(13.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink)){
+      Text("Done")
+     }
+    }
+    Text("Photos stay temporary and are removed from the app cache after successful processing. Gallery originals are never deleted.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
+   }
+  }
+ }
+}
+
+@Composable private fun PhotoQueuePreview(uri:Uri,onRemove:()->Unit){
+ val context=LocalContext.current
+ val bitmap by produceState<android.graphics.Bitmap?>(initialValue=null,key1=uri){
+  value=withContext(Dispatchers.IO){
+   runCatching{
+    context.contentResolver.openInputStream(uri)?.use{input->
+     BitmapFactory.decodeStream(input,null,BitmapFactory.Options().apply{inSampleSize=4})
+    }
+   }.getOrNull()
+  }
+ }
+ DisposableEffect(bitmap){onDispose{bitmap?.recycle()}}
+ Card(colors=CardDefaults.cardColors(containerColor=Panel2),shape=RoundedCornerShape(13.dp),modifier=Modifier.width(112.dp)){
+  Box(Modifier.height(124.dp).fillMaxWidth()){
+   if(bitmap!=null){
+    Image(bitmap!!.asImageBitmap(),contentDescription="Selected notebook photo",modifier=Modifier.fillMaxSize())
+   }else{
+    Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Icon(Icons.Default.Image,null,tint=Muted,modifier=Modifier.size(32.dp))}
+   }
+   IconButton(onClick=onRemove,modifier=Modifier.align(Alignment.TopEnd).size(30.dp).background(Panel.copy(alpha=.9f),CircleShape)){
+    Icon(Icons.Default.Close,null,tint=Red,modifier=Modifier.size(17.dp))
+   }
+  }
+ }
+}
+
+@Composable private fun CollectionScreen(collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onQuiz:()->Unit,onRetry:()->Unit){
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp)){
   ScreenTitle(collection?.name?:"Collection","Your notes, full study material and question bank.")
   Button(onClick=onAdd,enabled=!processing,modifier=Modifier.fillMaxWidth().height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(15.dp)){Icon(Icons.Default.AddPhotoAlternate,null);Text("  Add notebook photos")}
@@ -439,6 +527,19 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      Text(message.ifBlank{"An unknown error occurred."},color=White,fontSize=12.sp,lineHeight=18.sp)
      Text("Check your Gemini API key, selected model, internet connection and available quota. Then select the photos again.",color=Muted,fontSize=11.sp)
      OutlinedButton(onClick=onAdd,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.outlinedButtonColors(contentColor=Yellow),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Refresh,null);Text("  Select photos again")}
+    }
+   }
+  }
+  if(!processing&&stage=="Could not complete"){
+   Card(Modifier.fillMaxWidth().padding(top=12.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){
+    Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+     Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Default.ErrorOutline,null,tint=Red);Text("  Photo processing failed",color=Red,fontWeight=FontWeight.Bold)}
+     Text(message.ifBlank{"An unexpected error occurred."},color=White,fontSize=12.sp,lineHeight=18.sp)
+     if(photoQueue.isNotEmpty()){
+      Text("${photoQueue.size} selected photos are kept temporarily for retry.",fontSize=11.sp,color=Muted)
+      Button(onClick=onRetry,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Refresh,null);Text("  Retry processing")}
+      TextButton(onClick=onAdd){Text("Change selected photos",color=Yellow)}
+     }
     }
    }
   }
