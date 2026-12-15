@@ -27,6 +27,8 @@ dependencies {
  ksp("androidx.room:room-compiler:2.6.1")
  implementation("androidx.work:work-runtime-ktx:2.10.0")
  implementation("com.squareup.okhttp3:okhttp:4.12.0")
+ implementation("com.google.code.gson:gson:2.11.0")
+ testImplementation("junit:junit:4.13.2")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
  debugImplementation("androidx.compose.ui:ui-tooling")
 }
