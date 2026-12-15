@@ -718,7 +718,7 @@ private val QUESTION_TYPE_OPTIONS=listOf(
 ){
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
   Text("YOUR STUDY DASHBOARD",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.5.sp,color=Muted)
-  Text("Make today\\ncount.",fontSize=39.sp,lineHeight=43.sp,fontWeight=FontWeight.Black,color=White)
+  Text("Make today\ncount.",fontSize=39.sp,lineHeight=43.sp,fontWeight=FontWeight.Black,color=White)
   Card(colors=CardDefaults.cardColors(containerColor=Yellow),shape=RoundedCornerShape(24.dp),modifier=Modifier.fillMaxWidth()){
    Column(Modifier.padding(20.dp)){
     Text("YOUR NEXT SESSION",fontSize=10.sp,fontWeight=FontWeight.ExtraBold,letterSpacing=1.2.sp,color=Ink)
