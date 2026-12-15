@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.Flow
 data class StudyCollection(
  @PrimaryKey(autoGenerate=true) val id:Long=0,
  val name:String,
- @ColumnInfo(defaultValue="'multiple_choice,true_false,fill_blank,word_order'")
- val questionTypes:String="multiple_choice,true_false,fill_blank,word_order",
+ @ColumnInfo(defaultValue="''")
+ val questionTypes:String="",
  val createdAt:Long=System.currentTimeMillis()
 )
 
@@ -59,7 +59,22 @@ data class QuizSession(
  val submittedAt:Long=0,
  val score:Int=0,
  val total:Int=0,
- val durationSeconds:Long=0
+ val durationSeconds:Long=0,
+ @ColumnInfo(defaultValue="0") val currentIndex:Int=0
+)
+
+@Entity(tableName="daily_quiz_packs",primaryKeys=["collectionId","dayKey"])
+data class DailyQuizPack(
+ val collectionId:Long,
+ val dayKey:String,
+ val questionIdsJson:String="[]",
+ val status:String="QUEUED",
+ val progress:Int=0,
+ val requestedCount:Int=20,
+ val actualCount:Int=0,
+ val message:String="",
+ val startedAt:Long=0,
+ val completedAt:Long=0
 )
 
 @Dao
@@ -70,6 +85,7 @@ interface StudyDao {
  @Update suspend fun updateCollection(item:StudyCollection)
  @Query("SELECT * FROM collections WHERE id=:id LIMIT 1") suspend fun getCollection(id:Long):StudyCollection?
  @Query("DELETE FROM quiz_sessions WHERE collectionId=:id") suspend fun deleteSessionsForCollection(id:Long)
+ @Query("DELETE FROM daily_quiz_packs WHERE collectionId=:id") suspend fun deleteDailyPacksForCollection(id:Long)
  @Query("DELETE FROM questions WHERE collectionId=:id") suspend fun deleteQuestionsForCollection(id:Long)
  @Query("DELETE FROM notes WHERE collectionId=:id") suspend fun deleteNotesForCollection(id:Long)
  @Query("DELETE FROM collections WHERE id=:id") suspend fun deleteCollection(id:Long)
@@ -81,6 +97,7 @@ interface StudyDao {
  @Query("SELECT * FROM notes WHERE id=:noteId LIMIT 1") suspend fun getNote(noteId:Long):StudyNote?
  @Query("SELECT COUNT(*) FROM questions WHERE noteId=:noteId") suspend fun countQuestionsForNote(noteId:Long):Int
  @Query("SELECT * FROM questions WHERE collectionId=:collectionId") suspend fun getQuestions(collectionId:Long):List<StudyQuestion>
+ @Query("SELECT * FROM questions") fun observeAllQuestions():Flow<List<StudyQuestion>>
  @Insert suspend fun addQuestions(items:List<StudyQuestion>):List<Long>
  @Query("UPDATE questions SET lastShownAt=:now WHERE id=:id") suspend fun markShown(id:Long,now:Long)
  @Query("UPDATE questions SET timesShown=timesShown+1,timesCorrect=timesCorrect+:correct,nextDueAt=:due WHERE id=:id") suspend fun recordAnswer(id:Long,correct:Int,due:Long)
@@ -88,8 +105,16 @@ interface StudyDao {
  @Query("SELECT * FROM quiz_sessions WHERE id=:id LIMIT 1") suspend fun getSession(id:Long):QuizSession?
  @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND dayKey=:dayKey AND submittedAt=0 ORDER BY startedAt DESC LIMIT 1") suspend fun getOpenSessionForDay(collectionId:Long,dayKey:String):QuizSession?
  @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND dayKey=:dayKey AND submittedAt>0 LIMIT 1") suspend fun getCompletedToday(collectionId:Long,dayKey:String):QuizSession?
+ @Query("UPDATE quiz_sessions SET answersJson=:answers,currentIndex=:currentIndex WHERE id=:id") suspend fun saveQuizProgress(id:Long,answers:String,currentIndex:Int)
  @Query("UPDATE quiz_sessions SET answersJson=:answers WHERE id=:id") suspend fun saveAnswers(id:Long,answers:String)
  @Query("UPDATE quiz_sessions SET submittedAt=:submittedAt,score=:score,total=:total,durationSeconds=:duration WHERE id=:id") suspend fun submitSession(id:Long,submittedAt:Long,score:Int,total:Int,duration:Long)
+ @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun putDailyQuizPack(pack:DailyQuizPack)
+ @Query("SELECT * FROM daily_quiz_packs WHERE dayKey=:dayKey") fun observeDailyQuizPacks(dayKey:String):Flow<List<DailyQuizPack>>
+ @Query("SELECT * FROM daily_quiz_packs WHERE dayKey=:dayKey") suspend fun getDailyQuizPacks(dayKey:String):List<DailyQuizPack>
+ @Query("SELECT * FROM daily_quiz_packs WHERE collectionId=:collectionId AND dayKey=:dayKey LIMIT 1") suspend fun getDailyQuizPack(collectionId:Long,dayKey:String):DailyQuizPack?
+ @Query("DELETE FROM daily_quiz_packs") suspend fun clearDailyQuizPacks()
+ @Query("SELECT * FROM daily_quiz_packs") suspend fun exportDailyQuizPacks():List<DailyQuizPack>
+ @Insert suspend fun restoreDailyQuizPacks(items:List<DailyQuizPack>)
  @Query("SELECT * FROM quiz_sessions WHERE submittedAt>0 ORDER BY submittedAt DESC") fun observeCompletedSessions():Flow<List<QuizSession>>
  @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND submittedAt>0 ORDER BY submittedAt DESC") suspend fun getCompletedSessions(collectionId:Long):List<QuizSession>
  @Query("SELECT COUNT(*) FROM notes") fun noteCount():Flow<Int>
@@ -109,7 +134,7 @@ interface StudyDao {
  @Insert suspend fun restoreSessions(items:List<QuizSession>)
 }
 
-@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class],version=4,exportSchema=false)
+@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class,DailyQuizPack::class],version=5,exportSchema=false)
 abstract class StudyDatabase:RoomDatabase(){
  abstract fun dao():StudyDao
  companion object{
@@ -129,9 +154,15 @@ abstract class StudyDatabase:RoomDatabase(){
     database.execSQL("ALTER TABLE collections ADD COLUMN questionTypes TEXT NOT NULL DEFAULT 'multiple_choice,true_false,fill_blank,word_order'")
    }
   }
+  private val MIGRATION_4_5=object:Migration(4,5){
+   override fun migrate(database:SupportSQLiteDatabase){
+    database.execSQL("ALTER TABLE quiz_sessions ADD COLUMN currentIndex INTEGER NOT NULL DEFAULT 0")
+    database.execSQL("CREATE TABLE IF NOT EXISTS daily_quiz_packs (collectionId INTEGER NOT NULL, dayKey TEXT NOT NULL, questionIdsJson TEXT NOT NULL, status TEXT NOT NULL, progress INTEGER NOT NULL, requestedCount INTEGER NOT NULL, actualCount INTEGER NOT NULL, message TEXT NOT NULL, startedAt INTEGER NOT NULL, completedAt INTEGER NOT NULL, PRIMARY KEY(collectionId,dayKey))")
+   }
+  }
   fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){
    INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db")
-    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4)
+    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5)
     .build().also{INSTANCE=it}
   }
  }
