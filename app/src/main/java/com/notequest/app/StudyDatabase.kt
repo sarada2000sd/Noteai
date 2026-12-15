@@ -33,6 +33,7 @@ data class StudyQuestion(
  val choicesJson:String,
  val correctAnswer:String,
  val explanation:String,
+ val sourceEvidence:String="",
  val concept:String,
  val difficulty:String,
  val type:String,
@@ -98,7 +99,7 @@ interface StudyDao {
  @Insert suspend fun restoreSessions(items:List<QuizSession>)
 }
 
-@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class],version=2,exportSchema=false)
+@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class],version=3,exportSchema=false)
 abstract class StudyDatabase:RoomDatabase(){
  abstract fun dao():StudyDao
  companion object{
