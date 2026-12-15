@@ -31,6 +31,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.*
 import androidx.room.withTransaction
@@ -1025,7 +1026,7 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
      }
     }
    }
-   Spacer(Modifier.weight(1f,min=compact))
+   Spacer(Modifier.weight(1f))
    Row(
     horizontalArrangement=Arrangement.spacedBy(9.dp),
     modifier=Modifier.fillMaxWidth().padding(top=8.dp,bottom=8.dp)
