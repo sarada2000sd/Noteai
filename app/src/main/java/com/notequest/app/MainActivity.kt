@@ -278,8 +278,10 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  LaunchedEffect(key,collections){if(key.isNotBlank()&&key==vault.read()){for(collection in collections){for(note in dao.getNotes(collection.id)){if(note.analysisComplete&&dao.countQuestionsForNote(note.id)==0)QuestionBankWorker.schedule(activity,collection.id,note.id)}}}}
  LaunchedEffect(toast){if(toast.isNotBlank()){kotlinx.coroutines.delay(2000);if(toast.isNotBlank())toast=""}}
 
- BackHandler(enabled=page!="Home"&&!processing){
-  when(page){
+ BackHandler(enabled=page!="Home"){
+  if(processing){
+   toast="Note processing is still running."
+  }else when(page){
    "Collection"->page="Chats"
    "NoteDetail"->page="Summary"
    "QuizRun"->{
