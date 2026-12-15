@@ -1,22 +1,193 @@
 package com.notequest.app
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.content.Context
+import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
-class GeminiClient(private val apiKey:String) {
- private val http=OkHttpClient.Builder().callTimeout(60,TimeUnit.SECONDS).build()
- suspend fun listModels():Result<List<String>> = withContext(Dispatchers.IO) { runCatching {
-  require(apiKey.isNotBlank()){ "Add your Gemini API key first." }
-  val req=Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000").addHeader("x-goog-api-key",apiKey).build()
-  http.newCall(req).execute().use { res ->
-   val body=res.body?.string().orEmpty()
-   if(!res.isSuccessful) error("Gemini API error ${res.code}: "+try{JSONObject(body).getJSONObject("error").optString("message")}catch(_:Exception){"Request failed"})
-   val arr=JSONObject(body).optJSONArray("models") ?: org.json.JSONArray()
-   (0 until arr.length()).mapNotNull { i -> val o=arr.getJSONObject(i);val methods=o.optJSONArray("supportedGenerationMethods")?:return@mapNotNull null
-    if((0 until methods.length()).any{methods.optString(it)=="generateContent"}) o.optString("name").removePrefix("models/").takeIf{it.isNotBlank()} else null
-   }.sorted()
+
+enum class AiTask(val key:String){IMAGE_READING("image_reading"),NOTE_ANALYSIS("note_analysis"),QUESTION_GENERATION("question_generation"),EXPLANATION("explanation")}
+
+data class NoteAnalysis(val title:String,val fullNote:String,val summary:String)
+data class GeneratedQuestion(val prompt:String,val choices:List<String>,val answer:String,val explanation:String,val concept:String,val difficulty:String,val type:String)
+
+class ModelRouter(context:Context){
+ private val prefs=context.getSharedPreferences("ai_settings",Context.MODE_PRIVATE)
+ fun strategy()=prefs.getString("strategy","Auto")?:"Auto"
+ fun selected()=prefs.getString("selected_model","")?:""
+ fun setStrategy(value:String){prefs.edit().putString("strategy",value).apply()}
+ fun setSelected(value:String){prefs.edit().putString("selected_model",value).apply()}
+ fun saveModels(items:List<String>){prefs.edit().putString("models",items.joinToString("\n")).apply()}
+ fun cachedModels():List<String>=prefs.getString("models","")?.lines()?.filter{it.isNotBlank()}?:emptyList()
+ fun last(task:AiTask)=prefs.getString("last_${task.key}","")?:""
+ fun remember(task:AiTask,model:String){prefs.edit().putString("last_${task.key}",model).putString("last_any",model).apply()}
+ fun candidates(task:AiTask,available:List<String>):List<String>{
+  val manual=selected()
+  val last=last(task)
+  val mode=strategy()
+  val base=if(mode=="Manual"&&manual.isNotBlank()) listOf(manual)+available.filter{it!=manual}
+   else if(mode=="Last successful"&&last.isNotBlank()) listOf(last)+available.filter{it!=last}
+   else if(last.isNotBlank()) listOf(last)+available.filter{it!=last} else available
+  return base.distinct().sortedBy { name->
+   val n=name.lowercase()
+   when{
+    n.contains("flash-lite")->0
+    n.contains("flash") ->1
+    n.contains("pro")->2
+    else->3
+   }
+  }.let { ordered ->
+   val priority=when(task){AiTask.IMAGE_READING,AiTask.NOTE_ANALYSIS->listOf("pro","flash","flash-lite");else->listOf("flash-lite","flash","pro")}
+   ordered.sortedBy{m->priority.indexOfFirst{m.lowercase().contains(it)}.let{if(it<0)99 else it}}
+  }
+ }
+}
+
+class GeminiClient(private val apiKey:String,private val router:ModelRouter?=null,private val context:Context?=null){
+ private val http=OkHttpClient.Builder().connectTimeout(25,TimeUnit.SECONDS).readTimeout(120,TimeUnit.SECONDS).writeTimeout(60,TimeUnit.SECONDS).callTimeout(150,TimeUnit.SECONDS).build()
+ private val jsonMedia="application/json; charset=utf-8".toMediaType()
+
+ suspend fun listModels():Result<List<String>> = withContext(Dispatchers.IO){runCatching{
+  require(apiKey.isNotBlank()){"Add your Gemini API key first."}
+  val all=mutableListOf<String>();var token:String?=null;var pages=0
+  do{
+   val url=buildString{"append(https://generativelanguage.googleapis.com/v1beta/models?pageSize=100)";if(token!=null)append("&pageToken=").append(java.net.URLEncoder.encode(token,"UTF-8"))}
+   val req=Request.Builder().url(url).header("x-goog-api-key",apiKey).get().build()
+   val response=http.newCall(req).execute()
+   val body=response.body?.string().orEmpty()
+   response.use{
+    if(!it.isSuccessful)throw IllegalStateException("Gemini API error ${it.code}: ${apiError(body)}")
+    val root=JSONObject(body);val arr=root.optJSONArray("models")?:JSONArray()
+    for(i in 0 until arr.length()){
+     val item=arr.optJSONObject(i)?:continue
+     val methods=item.optJSONArray("supportedGenerationMethods")?:continue
+     if((0 until methods.length()).any{methods.optString(it)=="generateContent"}){
+      item.optString("name").removePrefix("models/").takeIf{it.isNotBlank()}?.let{all.add(it)}
+     }
+    }
+    token=root.optString("nextPageToken").takeIf{it.isNotBlank()&&it!="null"}
+   }
+   pages++
+  }while(token!=null&&pages<10)
+  all.distinct().sorted()
+ }}
+
+ suspend fun extractPage(image:ByteArray,mimeType:String,task:AiTask=AiTask.IMAGE_READING):Result<String> = generate(task,
+  "Read this notebook page and transcribe all visible content faithfully. Preserve headings, bullet lists, labels, formulas, units, numbers, tables, examples and their order. Do not summarize, infer missing text or correct technical facts. Preserve the original language. Mark unreadable words as [Unclear]. Return only the transcription.",
+  image,mimeType
+ )
+
+ suspend fun analyzeNotes(raw:String,task:AiTask=AiTask.NOTE_ANALYSIS):Result<NoteAnalysis> = withContext(Dispatchers.IO){runCatching{
+  require(raw.isNotBlank()){"No extracted text was provided."}
+  val prompt="""You are a meticulous study-note editor. Convert the source into complete, accurate and well-structured study notes.
+Rules:
+- Preserve every meaningful fact, definition, example, formula, unit, technical value, heading and procedure.
+- Do not shorten away useful details. Do not invent facts or change values.
+- Correct obvious OCR spelling errors only when context makes the correction safe.
+- Resolve duplicated passages without losing unique information.
+- Keep source-language terminology and technical terms.
+- If two source passages conflict, preserve both and mark [Source conflict].
+- Mark doubtful text [Needs verification], and never make questions from uncertain claims.
+- Include a short concise overview separately.
+Return valid JSON only: {"title":"...","fullNote":"...","summary":"..."}.
+SOURCE TEXT:
+$raw"""
+  val text=generate(AiTask.NOTE_ANALYSIS,prompt).getOrThrow()
+  val obj=JSONObject(cleanJson(text))
+  NoteAnalysis(obj.optString("title","Study notes").ifBlank{"Study notes"},obj.optString("fullNote",raw).ifBlank{raw},obj.optString("summary","").ifBlank{"Study notes saved."})
+ }}
+
+ suspend fun generateQuestions(collectionId:Long,noteId:Long,text:String,count:Int=30):Result<List<GeneratedQuestion>> = withContext(Dispatchers.IO){runCatching{
+  val prompt="""Create up to $count high-quality study questions using ONLY the source text below.
+Return valid JSON only with {"questions":[{"question":"...","type":"multiple_choice","choices":["...","...","...","..."],"answer":"exact correct choice","explanation":"clear brief explanation grounded in source","concept":"internal concept tag","difficulty":"easy|medium|hard"}]}.
+Requirements:
+- Mix important details, definitions, applications, comparisons, cause/effect and technical understanding.
+- Cover different concepts across the entire source. Avoid near-duplicates and paraphrased repeats.
+- Use question types multiple_choice, true_false, fill_blank, and word_order where suitable.
+- multiple_choice and fill_blank have four plausible choices; true_false has choices ["True","False"]; word_order has the sentence's individual words in a shuffled choices array and answer as the correctly ordered full sentence.
+- Exactly one correct answer for choice-based types. Do not invent facts beyond the source.
+- Do not use uncertain passages marked [Unclear] or [Needs verification].
+- Questions and answers must match the source language, unless the source is mostly English technical terms.
+SOURCE:
+$text"""
+  val response=generate(AiTask.QUESTION_GENERATION,prompt).getOrThrow()
+  val arr=JSONObject(cleanJson(response)).optJSONArray("questions")?:JSONArray()
+  (0 until arr.length()).mapNotNull{i->
+   val o=arr.optJSONObject(i)?:return@mapNotNull null
+   val q=o.optString("question").trim();val ans=o.optString("answer").trim()
+   if(q.isBlank()||ans.isBlank())return@mapNotNull null
+   val c=o.optJSONArray("choices")?:JSONArray()
+   val choices=(0 until c.length()).map{c.optString(it)}
+   if(choices.isEmpty())return@mapNotNull null
+   GeneratedQuestion(q,choices,ans,o.optString("explanation"),o.optString("concept","general"),o.optString("difficulty","medium"),o.optString("type","multiple_choice"))
   }
  }}
+
+ private suspend fun generate(task:AiTask,prompt:String,image:ByteArray?=null,mimeType:String?=null):Result<String> = withContext(Dispatchers.IO){runCatching{
+  require(apiKey.isNotBlank()){"Add your Gemini API key in Settings."}
+  val available=router?.cachedModels().orEmpty()
+  val candidates=router?.candidates(task,available).orEmpty().ifEmpty { listOf("gemini-2.0-flash") }
+  var lastError:Exception?=null
+  for(model in candidates.take(3)){
+   try{
+    val parts=JSONArray().put(JSONObject().put("text",prompt))
+    if(image!=null)parts.put(JSONObject().put("inline_data",JSONObject().put("mime_type",mimeType?:"image/jpeg").put("data",android.util.Base64.encodeToString(image,android.util.Base64.NO_WRAP))))
+    val content=JSONObject().put("role","user").put("parts",parts)
+    val body=JSONObject().put("contents",JSONArray().put(content)).put("generationConfig",JSONObject().put("temperature",0.2).put("maxOutputTokens",8192))
+    if(task==AiTask.NOTE_ANALYSIS||task==AiTask.QUESTION_GENERATION)body.getJSONObject("generationConfig").put("responseMimeType","application/json")
+    val request=Request.Builder().url("https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent").header("x-goog-api-key",apiKey).post(body.toString().toRequestBody(jsonMedia)).build()
+    http.newCall(request).execute().use{response->
+     val raw=response.body?.string().orEmpty()
+     if(!response.isSuccessful)throw IllegalStateException("Model $model · HTTP ${response.code}: ${apiError(raw)}")
+     val root=JSONObject(raw);val candidate=root.optJSONArray("candidates")?.optJSONObject(0)?:throw IllegalStateException("The model returned no answer. Check safety filters or retry.")
+     val contentObj=candidate.optJSONObject("content")?:throw IllegalStateException("The model response was empty.")
+     val partsOut=contentObj.optJSONArray("parts")?:JSONArray()
+     val output=(0 until partsOut.length()).mapNotNull{partsOut.optJSONObject(it)?.optString("text")}.joinToString("\n").trim()
+     if(output.isBlank())throw IllegalStateException("The model returned empty text.")
+     router?.remember(task,model)
+     return@runCatching output
+    }
+   }catch(e:Exception){lastError=e;if(!isRetryable(e))throw e}
+  }
+  throw lastError?:IllegalStateException("No compatible Gemini model is available.")
+ }}
+
+ private fun isRetryable(e:Exception):Boolean{
+  val s=e.message.orEmpty().lowercase()
+  return s.contains("429")||s.contains("503")||s.contains("404")||s.contains("temporarily")||s.contains("unavailable")||s.contains("timeout")
+ }
+ private fun apiError(body:String):String=try{JSONObject(body).getJSONObject("error").optString("message","Request failed")}catch(_:Exception){"Request failed"}
+ private fun cleanJson(text:String):String=text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+
+ suspend fun readImageUris(context:Context,uris:List<Uri>,onProgress:(Int,Int,String)->Unit):Result<Pair<String,NoteAnalysis>> = withContext(Dispatchers.IO){runCatching{
+  require(uris.isNotEmpty()){"Select at least one notebook image."}
+  val raw=StringBuilder()
+  uris.forEachIndexed{index,uri->
+   onProgress(index,uris.size,"Reading page ${index+1} of ${uris.size}")
+   val input=context.contentResolver.openInputStream(uri)?:error("Cannot open selected image ${index+1}.")
+   val bytes=input.use{it.readBytes()}
+   val image=downscale(bytes)
+   val mime=if(image.size>0)"image/jpeg" else "image/jpeg"
+   val page=extractPage(image,mime).getOrThrow()
+   raw.append("\n\n--- Page ${index+1} ---\n").append(page)
+   onProgress(index+1,uris.size,"Read ${index+1} of ${uris.size} pages")
+  }
+  val analysis=analyzeNotes(raw.toString()).getOrThrow()
+  raw.toString() to analysis
+ }}
+ private fun downscale(bytes:ByteArray):ByteArray{
+  val options=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
+  var sample=1;while(options.outWidth/sample>1800||options.outHeight/sample>1800)sample*=2
+  val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample})?:return bytes
+  val out=ByteArrayOutputStream();bitmap.compress(Bitmap.CompressFormat.JPEG,84,out);bitmap.recycle();return out.toByteArray()
+ }
 }
