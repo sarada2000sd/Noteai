@@ -127,6 +127,8 @@ Question-type rules:
 $typeInstructions
 General requirements:
 - Cover different concepts across the entire source. Avoid near-duplicates and paraphrased repeats.
+- Distribute questions as evenly as the source allows across ALL enabled question types.
+- When the source supports it, include at least two valid questions for every enabled type before adding many more of a single type.
 - Do not generate any type that is not in the enabled list above.
 - Do not invent facts beyond the source.
 - Every question must include a short exact sourceEvidence quote that proves the correct answer.
