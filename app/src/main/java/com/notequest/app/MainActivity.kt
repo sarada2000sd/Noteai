@@ -1,45 +1,438 @@
 package com.notequest.app
 
 import android.os.Bundle
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.*
+import androidx.room.withTransaction
+import com.google.gson.Gson
+import com.google.gson.JsonParser
+import com.google.gson.reflect.TypeToken
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.ZoneId
 
-private val Ink=Color(0xFF111111); private val Paper=Color(0xFFF6F6F4); private val Yellow=Color(0xFFF0C400); private val Muted=Color(0xFF777777)
+private val Ink=Color(0xFF080808)
+private val Panel=Color(0xFF151515)
+private val Panel2=Color(0xFF202020)
+private val Yellow=Color(0xFFFFD21F)
+private val White=Color(0xFFF5F5F2)
+private val Muted=Color(0xFF9A9A96)
+private val Green=Color(0xFF70D69A)
+private val Red=Color(0xFFFF827C)
+
 class MainActivity:ComponentActivity(){
- override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);val vault=LocalVault(this);setContent{MaterialTheme(colorScheme=lightColorScheme(primary=Ink,secondary=Yellow,background=Paper,surface=Color.White)){App(vault)}}}
+ override fun onCreate(savedInstanceState:Bundle?){
+  super.onCreate(savedInstanceState)
+  val db=StudyDatabase.get(this)
+  val vault=LocalVault(this)
+  val router=ModelRouter(this)
+  setContent {
+   MaterialTheme(colorScheme=darkColorScheme(primary=Yellow,onPrimary=Ink,secondary=Yellow,background=Ink,surface=Panel,onSurface=White,surfaceVariant=Panel2,onSurfaceVariant=Muted)){
+    Surface(Modifier.fillMaxSize(),color=Ink){NoteQuestApp(db,vault,router,this)}
+   }
+  }
+ }
 }
-@Composable private fun App(vault:LocalVault){
- var page by remember{mutableStateOf("Home")};var key by remember{mutableStateOf("")};var strategy by remember{mutableStateOf("Auto")};var chosen by remember{mutableStateOf("")};var models by remember{mutableStateOf(emptyList<String>())};var status by remember{mutableStateOf("Connect your Gemini API key to discover models.")};var busy by remember{mutableStateOf(false)};var groups by remember{mutableStateOf(listOf("Automobile Technology","German A1","Technical Mathematics"))};var newGroup by remember{mutableStateOf("")};val scope= rememberCoroutineScope()
+
+@Composable
+private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,activity:MainActivity){
+ val dao=db.dao()
+ val scope=rememberCoroutineScope()
+ val collections by dao.observeCollections().collectAsState(initial=emptyList())
+ val completed by dao.observeCompletedSessions().collectAsState(initial=emptyList())
+ val noteCount by dao.noteCount().collectAsState(initial=0)
+ val questionCountTotal by dao.questionCount().collectAsState(initial=0)
+ var page by remember{mutableStateOf("Home")}
+ var selectedCollectionId by remember{mutableStateOf(0L)}
+ var selectedNote by remember{mutableStateOf<StudyNote?>(null)}
+ var newCollection by remember{mutableStateOf("")}
+ var key by remember{mutableStateOf("")}
+ var modelStrategy by remember{mutableStateOf(router.strategy())}
+ var selectedModel by remember{mutableStateOf(router.selected())}
+ var modelList by remember{mutableStateOf(router.cachedModels())}
+ var modelSearch by remember{mutableStateOf("")}
+ var apiStatus by remember{mutableStateOf("Add your Gemini API key to connect AI.")}
+ var busy by remember{mutableStateOf(false)}
+ var processing by remember{mutableStateOf(false)}
+ var processStage by remember{mutableStateOf("Preparing")}
+ var processMessage by remember{mutableStateOf("")}
+ var processProgress by remember{mutableFloatStateOf(0f)}
+ var processPage by remember{mutableIntStateOf(0)}
+ var processTotal by remember{mutableIntStateOf(0)}
+ var toast by remember{mutableStateOf("")}
+ var activeSession by remember{mutableStateOf<QuizSession?>(null)}
+ var activeQuestions by remember{mutableStateOf<List<StudyQuestion>>(emptyList())}
+ val answers=remember{mutableStateMapOf<Long,String>()}
+ var questionIndex by remember{mutableIntStateOf(0)}
+ var resultSession by remember{mutableStateOf<QuizSession?>(null)}
+ var resultQuestions by remember{mutableStateOf<List<StudyQuestion>>(emptyList())}
+ var resultAnswers by remember{mutableStateOf<Map<Long,String>>(emptyMap())}
+ var quizMessage by remember{mutableStateOf("")}
+ var questionCount by remember{mutableIntStateOf(router.questionCount())}
+ val selectedCollection=collections.firstOrNull{it.id==selectedCollectionId}
+ val currentDay=LocalDate.now(ZoneId.of("Asia/Colombo")).toString()
+ val notes by remember(selectedCollectionId){dao.observeNotes(selectedCollectionId)}.collectAsState(initial=emptyList())
+
+ val photoPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)){uris:List<Uri>->
+  if(uris.isNotEmpty()&&selectedCollection!=null){
+   scope.launch{
+    processing=true;processStage="Image reading";processMessage="Preparing selected pages";processProgress=0.03f;processPage=0;processTotal=uris.size
+    val result=GeminiClient(vault.read(),router).readImageUris(activity,uris){done,total,message->
+     processPage=done;processTotal=total;processMessage=message
+     processProgress=0.05f+(done.toFloat()/total.coerceAtLeast(1))*0.55f
+     if(done>=total){processStage="AI analysis";processMessage="Organizing extracted text";processProgress=0.68f}
+    }
+    if(result.isSuccess){
+     val pair=result.getOrThrow()
+     processStage="Saving notes";processMessage="Saving original extraction and complete study notes";processProgress=0.84f
+     val noteId=dao.addNote(StudyNote(collectionId=selectedCollection.id,title=pair.second.title,rawText=pair.first,fullText=pair.second.fullNote,summary=pair.second.summary,pageCount=uris.size))
+     processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
+     val bankResult=GeminiClient(vault.read(),router).generateQuestions(selectedCollection.id,noteId,pair.second.fullNote)
+     if(bankResult.isSuccess){
+      val bank=bankResult.getOrThrow().map{q->StudyQuestion(collectionId=selectedCollection.id,noteId=noteId,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,concept=q.concept,difficulty=q.difficulty,type=q.type)}
+      if(bank.isNotEmpty())dao.addQuestions(bank)
+      toast="Notes saved. " + bank.size + " questions added."
+     }else toast="Notes saved. Question generation can be retried later."
+     processStage="Completed";processMessage="Your notes are saved on this device";processProgress=1f
+    }else{
+     processStage="Could not complete";processMessage=result.exceptionOrNull()?.message?:"Image processing failed"
+     toast="Processing failed. Your photos remain in your gallery."
+    }
+    processing=false
+   }
+  }
+ }
+
+ val exportLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
+  if(uri!=null)scope.launch{
+   runCatching{
+    val data=mapOf("schemaVersion" to 1,"collections" to dao.exportCollections(),"notes" to dao.exportNotes(),"questions" to dao.exportQuestions(),"sessions" to dao.exportSessions())
+    val json=Gson().toJson(data)
+    withContext(Dispatchers.IO){activity.contentResolver.openOutputStream(uri)?.use{it.write(json.toByteArray())}?:error("Cannot create backup file.")}
+   }.onSuccess{toast="Backup exported successfully."}.onFailure{toast="Backup failed: " + it.message}
+  }
+ }
+ val importLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+  if(uri!=null)scope.launch{
+   runCatching{
+    val json=withContext(Dispatchers.IO){activity.contentResolver.openInputStream(uri)?.bufferedReader()?.use{it.readText()}?:error("Cannot read backup file.")}
+    val root=JsonParser.parseString(json).asJsonObject
+    val tc=object:TypeToken<List<StudyCollection>>(){}.type
+    val tn=object:TypeToken<List<StudyNote>>(){}.type
+    val tq=object:TypeToken<List<StudyQuestion>>(){}.type
+    val ts=object:TypeToken<List<QuizSession>>(){}.type
+    val cs=Gson().fromJson<List<StudyCollection>>(root.getAsJsonArray("collections"),tc)?:emptyList()
+    val ns=Gson().fromJson<List<StudyNote>>(root.getAsJsonArray("notes"),tn)?:emptyList()
+    val qs=Gson().fromJson<List<StudyQuestion>>(root.getAsJsonArray("questions"),tq)?:emptyList()
+    val ss=Gson().fromJson<List<QuizSession>>(root.getAsJsonArray("sessions"),ts)?:emptyList()
+    db.withTransaction{
+     dao.clearSessions();dao.clearQuestions();dao.clearNotes();dao.clearCollections()
+     if(cs.isNotEmpty())dao.restoreCollections(cs)
+     if(ns.isNotEmpty())dao.restoreNotes(ns)
+     if(qs.isNotEmpty())dao.restoreQuestions(qs)
+     if(ss.isNotEmpty())dao.restoreSessions(ss)
+    }
+   }.onSuccess{toast="Backup restored successfully."}.onFailure{toast="Restore failed: " + it.message}
+  }
+ }
+
  LaunchedEffect(Unit){key=vault.read()}
- Scaffold(containerColor=Paper,bottomBar={NavigationBar(containerColor=Color.White){listOf("Home","Chats","Summary","Quiz","Progress","Settings").forEach{p->NavigationBarItem(selected=page==p,onClick={page=p},icon={Icon(when(p){"Home"->Icons.Default.Home;"Chats"->Icons.Default.Forum;"Summary"->Icons.Default.Description;"Quiz"->Icons.Default.Quiz;"Progress"->Icons.Default.Insights;else->Icons.Default.Settings},null)},label={Text(p,fontSize=9.sp)},colors=NavigationBarItemDefaults.colors(selectedIconColor=Ink,selectedTextColor=Ink,indicatorColor=Yellow.copy(alpha=.3f)))}}}){pad->
- Column(Modifier.fillMaxSize().padding(pad).padding(horizontal=20.dp)){
-  Row(Modifier.fillMaxWidth().padding(vertical=16.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(36.dp).background(Color.White,RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center){Icon(Icons.Default.Edit,null,tint=Ink)};Column(Modifier.padding(start=10.dp)){Text("NOTEQUEST",fontWeight=FontWeight.Black,letterSpacing=2.sp,fontSize=14.sp);Text("Your personal study space",fontSize=10.sp,color=Muted)};Spacer(Modifier.weight(1f));Box(Modifier.size(8.dp).background(Yellow,CircleShape))}
-  AnimatedContent(page,transitionSpec={fadeIn(tween(180)) togetherWith fadeOut(tween(100))},label="screen"){p->when(p){
-   "Home"->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(14.dp)){Text("YOUR STUDY DASHBOARD",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.2.sp,color=Muted);Text("Make today\\ncount.",fontSize=38.sp,lineHeight=42.sp,fontWeight=FontWeight.Black);Card(colors=CardDefaults.cardColors(containerColor=Ink),shape=RoundedCornerShape(24.dp),modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(20.dp)){Text("YOUR NEXT SESSION",color=Yellow,fontSize=10.sp,fontWeight=FontWeight.Bold);Text("A little progress adds up.",color=Color.White,fontSize=22.sp,fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=10.dp));Text("Choose a collection and keep learning.",color=Color.LightGray,fontSize=12.sp);Button(onClick={page="Chats"},modifier=Modifier.padding(top=14.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink)){Text("Open collections");Icon(Icons.Default.ArrowForward,null,Modifier.padding(start=6.dp))}}};Heading("Your collections","Continue where you left off.");groups.forEach{Collection(it)}}
-   "Chats"->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){Heading("Your collections","Keep every subject in its own space.");Row(verticalAlignment=Alignment.CenterVertically){OutlinedTextField(newGroup,{newGroup=it},Modifier.weight(1f),placeholder={Text("Collection name")},singleLine=true);IconButton(onClick={if(newGroup.isNotBlank()){groups=groups+newGroup.trim();newGroup=""}}){Icon(Icons.Default.Add,null)}};groups.forEach{Collection(it)};Text("Select a collection to add notebook photos and build your study library.",color=Muted,fontSize=12.sp)}
-   "Summary"->Empty("Your study notes","Upload notebook pages to create detailed, structured notes.")
-   "Quiz"->Empty("Ready when you are","Mixed questions are built from your saved notes. Answers stay hidden until you submit the full quiz.")
-   "Progress"->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){Heading("Your progress","A clear view of your learning momentum.");Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Metric("0%","Accuracy",Modifier.weight(1f));Metric("0","Quizzes",Modifier.weight(1f));Metric("0","Day streak",Modifier.weight(1f))};Card(Modifier.fillMaxWidth().padding(top=14.dp),colors=CardDefaults.cardColors(containerColor=Color.White)){Column(Modifier.padding(18.dp)){Text("Learning activity",fontWeight=FontWeight.Bold);Text("Your activity chart will appear after your first quiz.",color=Muted,fontSize=12.sp,modifier=Modifier.padding(top=8.dp))}}}
-   else->Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)){Heading("AI settings","Connect Gemini and choose your preferred model strategy.");Card(colors=CardDefaults.cardColors(containerColor=Color.White),shape=RoundedCornerShape(20.dp)){Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){Text("Gemini API",fontWeight=FontWeight.Bold,fontSize=18.sp);OutlinedTextField(key,{key=it},Modifier.fillMaxWidth(),label={Text("API key")},placeholder={Text("Paste your Gemini API key")},singleLine=true);Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button(onClick={scope.launch{vault.save(key);status="API key saved securely on this device."}},modifier=Modifier.weight(1f),colors=ButtonDefaults.buttonColors(containerColor=Ink)){Text("Save key")};OutlinedButton(onClick={scope.launch{busy=true;status="Checking connection and loading models…";val r=GeminiClient(key).listModels();models=r.getOrElse{emptyList()};status=if(r.isSuccess)"Connected · ${models.size} compatible models found" else (r.exceptionOrNull()?.message?: "Connection failed");busy=false}},modifier=Modifier.weight(1f),enabled=!busy){Text(if(busy)"Loading…" else "Test & find models")}};Text(status,fontSize=12.sp,color=Muted);Text("Model strategy",fontWeight=FontWeight.Bold);listOf("Auto","Last successful","Manual").forEach{Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().clickable{strategy=it}){RadioButton(strategy==it,{strategy=it});Text(it)}};if(models.isNotEmpty()){Text("Available models",fontWeight=FontWeight.Bold);models.forEach{m->Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().clickable{chosen=m;strategy="Manual"}){RadioButton(chosen==m,{chosen=m;strategy="Manual"});Text(m,fontSize=12.sp)}}}}};Text("Your key is encrypted with Android Keystore and stored locally. AI requests need internet access.",fontSize=12.sp,color=Muted)}
+ LaunchedEffect(collections){if(selectedCollectionId==0L&&collections.isNotEmpty())selectedCollectionId=collections.first().id}
+ LaunchedEffect(toast){if(toast.isNotBlank()){kotlinx.coroutines.delay(3500);toast=""}}
+
+ fun restoreAnswers(session:QuizSession){
+  answers.clear()
+  val json=runCatching{JSONObject(session.answersJson)}.getOrDefault(JSONObject())
+  val keys=json.keys()
+  while(keys.hasNext()){val k=keys.next();val id=k.toLongOrNull()?:continue;answers[id]=json.optString(k)}
+ }
+ suspend fun startQuiz(collection:StudyCollection){
+  quizMessage=""
+  val open=dao.getLatestOpenSession(collection.id)
+  if(open!=null){
+   val bank=dao.getQuestions(collection.id);val ids=readLongArray(open.questionIdsJson)
+   val order=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
+   if(order.isNotEmpty()){activeSession=open;activeQuestions=order;restoreAnswers(open);questionIndex=0;page="QuizRun";return}
+  }
+  val bank=dao.getQuestions(collection.id)
+  if(bank.isEmpty()){quizMessage="Add notebook pages first to build your question bank.";return}
+  val pack=QuestionSelector.makePack(bank,questionCount)
+  if(pack.isEmpty()){quizMessage="No questions are available yet.";return}
+  val sessionId=dao.addSession(QuizSession(collectionId=collection.id,dayKey=currentDay,questionIdsJson=JSONArray(pack.map{it.id}).toString(),total=pack.size))
+  pack.forEach{dao.markShown(it.id,System.currentTimeMillis())}
+  activeSession=dao.getSession(sessionId);activeQuestions=pack;answers.clear();questionIndex=0;page="QuizRun"
+ }
+ suspend fun submitQuiz(){
+  val session=activeSession?:return
+  var score=0
+  activeQuestions.forEach{q->
+   val encoded=answers[q.id].orEmpty()
+   val actual=if(q.type=="word_order"){
+    val words=QuestionSelector.choices(q.choicesJson);encoded.split(",").mapNotNull{it.toIntOrNull()}.mapNotNull{words.getOrNull(it)}.joinToString(" ")
+   }else encoded
+   val correct=QuestionSelector.normalize(actual)==QuestionSelector.normalize(q.correctAnswer)
+   if(correct)score++
+   dao.recordAnswer(q.id,if(correct)1 else 0,System.currentTimeMillis()+if(correct)3L*86_400_000 else 86_400_000)
+  }
+  dao.submitSession(session.id,System.currentTimeMillis(),score,activeQuestions.size,((System.currentTimeMillis()-session.startedAt)/1000).coerceAtLeast(0))
+  resultSession=dao.getSession(session.id);resultQuestions=activeQuestions;resultAnswers=answers.toMap();activeSession=null;page="Results"
+ }
+
+ Scaffold(
+  containerColor=Ink,
+  bottomBar={
+   if(page !in listOf("QuizRun","Results","NoteDetail")){
+    NavigationBar(containerColor=Panel,contentColor=White,tonalElevation=0.dp){
+     listOf("Home","Chats","Summary","Quiz","Progress","Settings").forEach{item->
+      NavigationBarItem(selected=page==item,onClick={page=item},icon={Icon(when(item){"Home"->Icons.Default.Home;"Chats"->Icons.Default.Forum;"Summary"->Icons.Default.Description;"Quiz"->Icons.Default.Quiz;"Progress"->Icons.Default.Insights;else->Icons.Default.Settings},null)},label={Text(item,fontSize=9.sp)},colors=NavigationBarItemDefaults.colors(selectedIconColor=Yellow,selectedTextColor=Yellow,unselectedIconColor=Muted,unselectedTextColor=Muted,indicatorColor=Yellow.copy(alpha=.12f)))
+     }
+    }
+   }
+  }
+ ){padding->
+  Column(Modifier.fillMaxSize().padding(padding)){
+   if(page !in listOf("QuizRun","Results","NoteDetail")){
+    Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically){
+     Box(Modifier.size(36.dp).background(Color.White,RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center){Icon(Icons.Default.Edit,null,tint=Ink,modifier=Modifier.size(19.dp))}
+     Column(Modifier.padding(start=10.dp)){Text("NOTEQUEST",fontSize=14.sp,fontWeight=FontWeight.Black,letterSpacing=2.sp,color=White);Text("Your personal study space",fontSize=10.sp,color=Muted)}
+     Spacer(Modifier.weight(1f));Box(Modifier.size(8.dp).background(Yellow,CircleShape))
+    }
+   }
+   AnimatedContent(page,transitionSpec={fadeIn(tween(180)) togetherWith fadeOut(tween(100))},label="main_screen"){screen->
+    when(screen){
+     "Home"->HomeScreen(collections,noteCount,questionCountTotal,completed.size,{page="Chats"},{page="Quiz"})
+     "Chats"->ChatsScreen(collections,newCollection,{newCollection=it},{name->scope.launch{val id=dao.addCollection(StudyCollection(name=name.trim()));selectedCollectionId=id;newCollection="";page="Collection"}},{c->selectedCollectionId=c.id;page="Collection"})
+     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,{photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}})
+     "Summary"->SummaryScreen(collections,selectedCollectionId,{selectedCollectionId=it},notes,{note->selectedNote=note;page="NoteDetail"})
+     "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"})
+     "Quiz"->QuizHomeScreen(collections,selectedCollectionId,{selectedCollectionId=it},questionCount,quizMessage,{quizMessage=""},{scope.launch{collections.firstOrNull{it.id==selectedCollectionId}?.let{startQuiz(it)}}})
+     "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,{questionIndex=it},{scope.launch{activeSession?.let{s->dao.saveAnswers(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString())}}},{scope.launch{submitQuiz()}})
+     "Results"->ResultsScreen(resultSession,resultQuestions,resultAnswers,{page="Progress"})
+     "Progress"->ProgressScreen(completed,collections,noteCount,questionCountTotal)
+     else->SettingsScreen(key,{key=it},modelStrategy,{modelStrategy=it;router.setStrategy(it)},selectedModel,{selectedModel=it;router.setSelected(it)},modelList,modelSearch,{modelSearch=it},apiStatus,busy,{
+      scope.launch{
+       busy=true;apiStatus="Checking API key and discovering compatible models…"
+       val result=GeminiClient(vault.read(),router).listModels()
+       if(result.isSuccess){modelList=result.getOrThrow();router.saveModels(modelList);apiStatus="Connection successful. "+modelList.size+" models available."}
+       else apiStatus=result.exceptionOrNull()?.message?:"Connection failed"
+       busy=false
+      }
+     },{scope.launch{vault.save(key);apiStatus="API key saved securely on this device."}},questionCount,{questionCount=it;router.setQuestionCount(it)},{exportLauncher.launch("NoteQuest-backup.json")},{importLauncher.launch(arrayOf("application/json"))})
+    }
+   }
+  }
+ }
+ if(toast.isNotBlank())Snackbar(modifier=Modifier.padding(12.dp),containerColor=Panel2,contentColor=White){Text(toast)}
+}
+
+@Composable private fun ScreenTitle(title:String,subtitle:String){
+ Column(Modifier.padding(top=9.dp,bottom=13.dp)){Text(title,fontSize=27.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.7).sp,color=White);Text(subtitle,fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=4.dp))}
+}
+@Composable private fun HomeScreen(collections:List<StudyCollection>,notes:Int,questions:Int,completed:Int,onCollections:()->Unit,onQuiz:()->Unit){
+ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
+  Text("YOUR STUDY DASHBOARD",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.5.sp,color=Muted)
+  Text("Make today\ncount.",fontSize=39.sp,lineHeight=43.sp,fontWeight=FontWeight.Black,color=White)
+  Card(colors=CardDefaults.cardColors(containerColor=Yellow),shape=RoundedCornerShape(24.dp),modifier=Modifier.fillMaxWidth()){
+   Column(Modifier.padding(20.dp)){Text("YOUR NEXT SESSION",fontSize=10.sp,fontWeight=FontWeight.ExtraBold,letterSpacing=1.2.sp,color=Ink);Text("A little progress adds up.",fontSize=23.sp,fontWeight=FontWeight.Bold,color=Ink,modifier=Modifier.padding(top=9.dp));Text("Build a habit, one question at a time.",fontSize=12.sp,color=Ink.copy(alpha=.75f),modifier=Modifier.padding(top=4.dp));Button(onClick=onQuiz,modifier=Modifier.padding(top=15.dp),colors=ButtonDefaults.buttonColors(containerColor=Ink,contentColor=White),shape=RoundedCornerShape(13.dp)){Text("Start learning");Icon(Icons.Default.ArrowForward,null,Modifier.padding(start=7.dp))}}
+  }
+  Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){MiniMetric(notes.toString(),"Notes",Modifier.weight(1f));MiniMetric(questions.toString(),"Questions",Modifier.weight(1f));MiniMetric(completed.toString(),"Quizzes",Modifier.weight(1f))}
+  Row(verticalAlignment=Alignment.CenterVertically){Text("Your collections",fontWeight=FontWeight.Bold,fontSize=18.sp,color=White);Spacer(Modifier.weight(1f));TextButton(onClick=onCollections){Text("See all",color=Yellow)}}
+  if(collections.isEmpty())EmptyCard("No collections yet","Create your first study collection to begin.")
+  else collections.take(4).forEach{CollectionTile(it.name,"Open notes and quiz bank",onCollections)}
+ }
+}
+@Composable private fun ChatsScreen(items:List<StudyCollection>,value:String,onValue:(String)->Unit,onCreate:(String)->Unit,onOpen:(StudyCollection)->Unit){
+ Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
+  ScreenTitle("Your collections","Keep each subject in its own study space.")
+  Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+   OutlinedTextField(value,onValue,Modifier.weight(1f),placeholder={Text("New collection name")},singleLine=true,shape=RoundedCornerShape(14.dp))
+   Button(onClick={if(value.isNotBlank())onCreate(value)},enabled=value.isNotBlank(),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp),modifier=Modifier.height(54.dp)){Icon(Icons.Default.Add,null)}
+  }
+  Spacer(Modifier.height(14.dp))
+  if(items.isEmpty())EmptyCard("Start your first collection","For example, Automobile Technology or German A1.")
+  else LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)){items(items,key={it.id}){item->CollectionTile(item.name,"Open collection",{onOpen(item)})}}
+ }
+}
+@Composable private fun CollectionScreen(collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onQuiz:()->Unit){
+ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp)){
+  ScreenTitle(collection?.name?:"Collection","Your notes, full study material and question bank.")
+  Button(onClick=onAdd,enabled=!processing,modifier=Modifier.fillMaxWidth().height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(15.dp)){Icon(Icons.Default.AddPhotoAlternate,null);Text("  Add notebook photos")}
+  if(processing){
+   Card(Modifier.fillMaxWidth().padding(top=12.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){
+    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(modifier=Modifier.size(18.dp),strokeWidth=2.dp,color=Yellow);Text("  "+stage,fontWeight=FontWeight.Bold,color=White)};Text(message,color=Muted,fontSize=12.sp);LinearProgressIndicator(progress={progress.coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth(),color=Yellow,trackColor=Panel2);if(total>0)Text("Pages "+done+" of "+total,fontSize=11.sp,color=Muted)}
+   }
+  }
+  if(notes.isNotEmpty()){
+   Button(onClick=onQuiz,modifier=Modifier.fillMaxWidth().padding(top=10.dp),colors=ButtonDefaults.buttonColors(containerColor=Panel2,contentColor=Yellow),shape=RoundedCornerShape(14.dp)){Icon(Icons.Default.PlayArrow,null);Text("  Start mixed quiz")}
+   Text("Saved notes",fontSize=18.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=19.dp,bottom=9.dp))
+   notes.forEach{note->Card(Modifier.fillMaxWidth().padding(bottom=9.dp).clickable{onOpen(note)},colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text(note.title,color=White,fontWeight=FontWeight.Bold);Text(note.pageCount.toString()+" pages · "+note.fullText.length+" characters",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=4.dp));Text(note.summary.take(150),fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=8.dp))}}}
+  }else EmptyCard("No notes yet","Add photos of your notebook pages. Your original photos are never deleted from the gallery.")
+  Text("Photos are processed temporarily. Raw extraction and complete study notes are saved locally; image files are not stored in NoteQuest.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=8.dp,bottom=22.dp))
+ }
+}
+@Composable private fun SummaryScreen(items:List<StudyCollection>,selected:Long,onSelect:(Long)->Unit,notes:List<StudyNote>,onOpen:(StudyNote)->Unit){
+ Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
+  ScreenTitle("Study notes","Detailed notes extracted and organized from your pages.")
+  CollectionDropdown(items,selected,onSelect)
+  Spacer(Modifier.height(12.dp))
+  if(notes.isEmpty())EmptyCard("No saved notes","Choose a collection and add notebook photos.")
+  else LazyColumn(verticalArrangement=Arrangement.spacedBy(10.dp)){items(notes,key={it.id}){n->Card(Modifier.fillMaxWidth().clickable{onOpen(n)},colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){Column(Modifier.padding(15.dp)){Text(n.title,fontWeight=FontWeight.Bold,color=White);Text(n.summary.take(180),color=Muted,fontSize=12.sp,modifier=Modifier.padding(top=7.dp));Text("Read complete notes  →",color=Yellow,fontSize=11.sp,modifier=Modifier.padding(top=10.dp))}}}}
+ }
+}
+@Composable private fun NoteDetailScreen(note:StudyNote?,onBack:()->Unit){
+ Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
+  Row(verticalAlignment=Alignment.CenterVertically){IconButton(onClick=onBack){Icon(Icons.Default.ArrowBack,null,tint=White)};Text("Study note",fontSize=22.sp,fontWeight=FontWeight.Bold,color=White)}
+  if(note!=null)Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom=24.dp)){
+   Text(note.title,fontSize=25.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(vertical=12.dp))
+   Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text("OVERVIEW",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.3.sp,color=Yellow);Text(note.summary,color=White,fontSize=13.sp,modifier=Modifier.padding(top=8.dp))}}
+   Text(note.fullText,color=White,fontSize=14.sp,lineHeight=22.sp,modifier=Modifier.padding(top=18.dp))
+   Text("Source text retained for verification",color=Yellow,fontSize=11.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(top=18.dp))
+   Text(note.rawText,color=Muted,fontSize=11.sp,lineHeight=17.sp,modifier=Modifier.padding(top=7.dp))
+  }
+ }
+}
+@Composable private fun QuizHomeScreen(items:List<StudyCollection>,selected:Long,onSelect:(Long)->Unit,count:Int,message:String,onDismiss:()->Unit,onStart:()->Unit){
+ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp)){
+  ScreenTitle("Daily quiz","A mixed set built from your complete note library.")
+  CollectionDropdown(items,selected,onSelect)
+  Card(Modifier.fillMaxWidth().padding(top=14.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(22.dp)){
+   Column(Modifier.padding(19.dp)){Text("YOUR NEXT CHALLENGE",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.2.sp,color=Yellow);Text(count.toString()+" questions",fontSize=28.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=10.dp));Text("Questions are shuffled across your notes. No topic labels and no answer feedback until you submit the full quiz.",fontSize=12.sp,color=Muted,lineHeight=18.sp,modifier=Modifier.padding(top=7.dp));Button(onClick=onStart,enabled=items.isNotEmpty()&&selected>0,modifier=Modifier.fillMaxWidth().padding(top=17.dp).height(50.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(14.dp)){Text("Start quiz",fontWeight=FontWeight.Bold);Icon(Icons.Default.ArrowForward,null,Modifier.padding(start=7.dp))}}
+  }
+  if(message.isNotBlank()){Text(message,color=Yellow,fontSize=12.sp,modifier=Modifier.padding(top=12.dp));TextButton(onClick=onDismiss){Text("Dismiss",color=Muted)}}
+ }
+}
+@Composable private fun QuizRunScreen(questions:List<StudyQuestion>,answers:SnapshotStateMap<Long,String>,index:Int,onIndex:(Int)->Unit,onSave:()->Unit,onSubmit:()->Unit){
+ val q=questions.getOrNull(index)
+ val wordOrder=remember(q?.id){mutableStateListOf<Int>()}
+ Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
+  Row(verticalAlignment=Alignment.CenterVertically){TextButton(onClick=onSave){Icon(Icons.Default.Save,null);Text("  Saved")};Spacer(Modifier.weight(1f));Text("QUIZ IN PROGRESS",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.sp,color=Muted)}
+  Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("Question "+(index+1)+" of "+questions.size,fontSize=12.sp,color=Muted);Text(((index+1)*100/questions.size.coerceAtLeast(1)).toString()+"%",fontSize=12.sp,color=Yellow)}
+  LinearProgressIndicator(progress={(index+1).toFloat()/questions.size.coerceAtLeast(1)},modifier=Modifier.fillMaxWidth().padding(top=7.dp,bottom=18.dp),color=Yellow,trackColor=Panel2)
+  if(q!=null){
+   Text(q.prompt,fontSize=22.sp,fontWeight=FontWeight.Bold,lineHeight=29.sp,color=White,modifier=Modifier.padding(vertical=12.dp))
+   if(q.type=="word_order"){
+    val choices=QuestionSelector.choices(q.choicesJson)
+    LaunchedEffect(q.id){wordOrder.clear();answers[q.id]?.split(",")?.mapNotNull{it.toIntOrNull()}?.let{wordOrder.addAll(it)}}
+    Text("Build the correct sequence",fontSize=12.sp,color=Muted,modifier=Modifier.padding(bottom=10.dp))
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){wordOrder.forEachIndexed{position,choiceIndex->AssistChip(onClick={wordOrder.removeAt(position);answers[q.id]=wordOrder.joinToString(",");onSave()},label={Text(choices.getOrElse(choiceIndex){""})})}}
+    Spacer(Modifier.height(14.dp))
+    Column(verticalArrangement=Arrangement.spacedBy(7.dp)){choices.forEachIndexed{choiceIndex,word->FilterChip(selected=choiceIndex in wordOrder,onClick={if(choiceIndex !in wordOrder){wordOrder.add(choiceIndex);answers[q.id]=wordOrder.joinToString(",");onSave()}},label={Text(word)})}}
+    TextButton(onClick={wordOrder.clear();answers.remove(q.id);onSave()}){Text("Clear sequence",color=Yellow)}
+   }else{
+    val choices=QuestionSelector.choices(q.choicesJson)
+    Column(verticalArrangement=Arrangement.spacedBy(9.dp)){
+     choices.forEachIndexed{choiceIndex,choice->
+      val selected=answers[q.id]==choice
+      Surface(onClick={answers[q.id]=choice;onSave()},shape=RoundedCornerShape(14.dp),color=if(selected)Yellow.copy(alpha=.15f) else Panel,border=BorderStroke(if(selected)1.5.dp else 1.dp,if(selected)Yellow else Panel2),modifier=Modifier.fillMaxWidth()){
+       Row(Modifier.padding(15.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(25.dp).border(1.dp,if(selected)Yellow else Muted,CircleShape),contentAlignment=Alignment.Center){Text(('A'.code+choiceIndex).toChar().toString(),fontSize=10.sp,color=if(selected)Yellow else Muted,fontWeight=FontWeight.Bold)};Text(choice,color=White,fontSize=14.sp,modifier=Modifier.padding(start=12.dp).weight(1f));if(selected)Icon(Icons.Default.CheckCircle,null,tint=Yellow)}
+      }
+     }
+    }
+   }
+  }
+  Spacer(Modifier.weight(1f))
+  Row(horizontalArrangement=Arrangement.spacedBy(9.dp),modifier=Modifier.padding(bottom=15.dp)){
+   OutlinedButton(onClick={onSave();onIndex((index-1).coerceAtLeast(0))},enabled=index>0,modifier=Modifier.weight(1f),shape=RoundedCornerShape(13.dp)){Text("Previous")}
+   if(index<questions.lastIndex)Button(onClick={onSave();onIndex(index+1)},modifier=Modifier.weight(1f),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp)){Text("Next")}
+   else Button(onClick=onSubmit,modifier=Modifier.weight(1f),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp)){Text("Submit quiz")}
+  }
+ }
+}
+@Composable private fun ResultsScreen(session:QuizSession?,questions:List<StudyQuestion>,answers:Map<Long,String>,onProgress:()->Unit){
+ val score=session?.score?:0;val total=session?.total?:questions.size
+ Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
+  ScreenTitle("Quiz results","Your answers are ready to review.")
+  Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){MiniMetric("$score/$total","Correct",Modifier.weight(1f));MiniMetric((if(total>0)score*100/total else 0).toString()+"%","Accuracy",Modifier.weight(1f));MiniMetric((total-score).toString(),"Incorrect",Modifier.weight(1f))}
+  Button(onClick=onProgress,modifier=Modifier.fillMaxWidth().padding(top=13.dp,bottom=12.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp)){Text("View progress")}
+  Text("Review incorrect answers",fontSize=17.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(vertical=7.dp))
+  val wrong=questions.filter{q->val raw=answers[q.id].orEmpty();val actual=if(q.type=="word_order"){val words=QuestionSelector.choices(q.choicesJson);raw.split(",").mapNotNull{it.toIntOrNull()}.mapNotNull{words.getOrNull(it)}.joinToString(" ")}else raw;QuestionSelector.normalize(actual)!=QuestionSelector.normalize(q.correctAnswer)}
+  if(wrong.isEmpty())EmptyCard("Perfect score","You answered every question correctly.")
+  else LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=22.dp)){items(wrong,key={it.id}){q->
+   val raw=answers[q.id].orEmpty();val user=displayAnswer(q,raw)
+   Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text(q.prompt,fontWeight=FontWeight.Bold,color=White);Text("Your answer: "+user,fontSize=12.sp,color=Red,modifier=Modifier.padding(top=9.dp));Text("Correct answer: "+q.correctAnswer,fontSize=12.sp,color=Green,modifier=Modifier.padding(top=5.dp));Text(q.explanation,fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=8.dp))}}
   }}
  }
-}}
-@Composable private fun Heading(t:String,s:String){Column(Modifier.padding(top=8.dp,bottom=8.dp)){Text(t,fontSize=27.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.6).sp);Text(s,fontSize=13.sp,color=Muted,modifier=Modifier.padding(top=4.dp))}}
-@Composable private fun Collection(n:String){Card(Modifier.fillMaxWidth().clickable{},colors=CardDefaults.cardColors(containerColor=Color.White),shape=RoundedCornerShape(17.dp)){Row(Modifier.padding(15.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(40.dp).background(Yellow.copy(alpha=.22f),RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){Icon(Icons.Default.FolderOpen,null,tint=Ink)};Text(n,Modifier.weight(1f).padding(start=12.dp),fontWeight=FontWeight.Bold);Icon(Icons.Default.ChevronRight,null,tint=Muted)}}}
-@Composable private fun Metric(v:String,l:String,m:Modifier){Card(m,colors=CardDefaults.cardColors(containerColor=Color.White),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(13.dp)){Text(v,fontSize=22.sp,fontWeight=FontWeight.Bold);Text(l,fontSize=10.sp,color=Muted)}}}
-@Composable private fun Empty(t:String,s:String){Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){Box(Modifier.size(62.dp).background(Yellow.copy(alpha=.2f),CircleShape),contentAlignment=Alignment.Center){Icon(Icons.Default.AutoAwesome,null,tint=Ink,modifier=Modifier.size(27.dp))};Text(t,fontSize=23.sp,fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=15.dp));Text(s,fontSize=13.sp,color=Muted,modifier=Modifier.padding(top=6.dp),textAlign=androidx.compose.ui.text.style.TextAlign.Center)}}
+}
+@Composable private fun ProgressScreen(sessions:List<QuizSession>,collections:List<StudyCollection>,noteCount:Int,questionCount:Int){
+ val total=sessions.sumOf{it.total};val correct=sessions.sumOf{it.score};val accuracy=if(total==0)0 else correct*100/total
+ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp)){
+  ScreenTitle("Your progress","Track consistency, accuracy and learning activity.")
+  Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){MiniMetric("$accuracy%","Accuracy",Modifier.weight(1f));MiniMetric(sessions.size.toString(),"Quizzes",Modifier.weight(1f));MiniMetric(correct.toString(),"Correct",Modifier.weight(1f))}
+  Card(Modifier.fillMaxWidth().padding(top=14.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(16.dp)){Text("Learning overview",fontWeight=FontWeight.Bold,color=White);Text("$noteCount saved notes · $questionCount questions in your bank",fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=7.dp));Text((sessions.sumOf{it.durationSeconds}/60).toString()+" minutes in completed quizzes",fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=4.dp))}}
+  Text("Recent quizzes",fontSize=18.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=18.dp,bottom=9.dp))
+  if(sessions.isEmpty())EmptyCard("Your progress starts here","Complete a quiz to see your learning statistics.")
+  else sessions.take(20).forEach{session->val name=collections.firstOrNull{it.id==session.collectionId}?.name?:"Study collection";Card(Modifier.fillMaxWidth().padding(bottom=8.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(14.dp)){Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text(name,color=White,fontWeight=FontWeight.SemiBold);Text(session.total.toString()+" questions · "+LocalDate.ofEpochDay(session.submittedAt/86_400_000),color=Muted,fontSize=10.sp,modifier=Modifier.padding(top=3.dp))};Text(session.score.toString()+"/"+session.total,color=Yellow,fontWeight=FontWeight.Bold)}}}
+ }
+}
+@Composable private fun SettingsScreen(key:String,onKey:(String)->Unit,strategy:String,onStrategy:(String)->Unit,selectedModel:String,onModel:(String)->Unit,models:List<String>,search:String,onSearch:(String)->Unit,status:String,busy:Boolean,onRefresh:()->Unit,onSave:()->Unit,questionCount:Int,onQuestionCount:(Int)->Unit,onExport:()->Unit,onImport:()->Unit){
+ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(13.dp)){
+  ScreenTitle("Settings","Manage your AI connection, quiz preferences and local data.")
+  SettingsCard("Gemini API"){
+   OutlinedTextField(key,onKey,Modifier.fillMaxWidth(),label={Text("API key")},placeholder={Text("Paste your Gemini API key")},singleLine=true,visualTransformation=PasswordVisualTransformation(),shape=RoundedCornerShape(13.dp))
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Button(onClick=onSave,modifier=Modifier.weight(1f),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(12.dp)){Text("Save key")};OutlinedButton(onClick=onRefresh,enabled=!busy,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){if(busy)CircularProgressIndicator(Modifier.size(15.dp),strokeWidth=2.dp) else Icon(Icons.Default.Refresh,null);Text("  Find models")}}
+   Text(status,fontSize=11.sp,color=Muted)
+  }
+  SettingsCard("Model selection"){
+   listOf("Auto","Last successful","Manual").forEach{option->Row(Modifier.fillMaxWidth().clickable{onStrategy(option)},verticalAlignment=Alignment.CenterVertically){RadioButton(strategy==option,{onStrategy(option)},colors=RadioButtonDefaults.colors(selectedColor=Yellow));Column{Text(option,color=White,fontWeight=FontWeight.SemiBold);Text(when(option){"Auto"->"Use available models and remember successful choices by task.";"Last successful"->"Prefer the last model that completed each task.";"Manual"->"Prefer your selected model, with a fallback if unavailable.";else->""},fontSize=10.sp,color=Muted)}}}
+   OutlinedTextField(search,onSearch,Modifier.fillMaxWidth(),placeholder={Text("Search available models")},singleLine=true,leadingIcon={Icon(Icons.Default.Search,null)})
+   if(models.isEmpty())Text("No models loaded yet. Save your key and select Find models.",fontSize=11.sp,color=Muted)
+   else Column(Modifier.heightIn(max=230.dp).verticalScroll(rememberScrollState())){models.filter{it.contains(search,true)}.forEach{m->Row(Modifier.fillMaxWidth().clickable{onModel(m)},verticalAlignment=Alignment.CenterVertically){RadioButton(selectedModel==m,{onModel(m)},colors=RadioButtonDefaults.colors(selectedColor=Yellow));Text(m,color=White,fontSize=12.sp)}}}
+  }
+  SettingsCard("Quiz preferences"){
+   Row(verticalAlignment=Alignment.CenterVertically){Text("Questions per quiz",color=White,fontWeight=FontWeight.SemiBold);Spacer(Modifier.weight(1f));Text(questionCount.toString(),color=Yellow,fontWeight=FontWeight.Bold)}
+   Slider(value=questionCount.toFloat(),onValueChange={onQuestionCount(it.toInt())},valueRange=5f..40f,steps=6,colors=SliderDefaults.colors(thumbColor=Yellow,activeTrackColor=Yellow))
+   Text("Question packs are selected locally. Coverage, weak areas and revision dates influence selection; recently used questions get a soft penalty, never a permanent ban.",fontSize=11.sp,color=Muted)
+  }
+  SettingsCard("Backup & restore"){
+   Text("Export or restore collections, notes, question bank, quiz history and progress. Photos are never included.",fontSize=11.sp,color=Muted)
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(onClick=onExport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Download,null);Text("  Export")};OutlinedButton(onClick=onImport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Upload,null);Text("  Restore")}}
+  }
+  Text("Study data stays on this device. Selected photos and note text are sent to Gemini only when AI processing is requested. The app does not upload its database to a cloud service.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(bottom=20.dp))
+ }
+}
+@Composable private fun SettingsCard(title:String,content:@Composable ColumnScope.()->Unit){
+ Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(19.dp),modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){Text(title,fontSize=16.sp,fontWeight=FontWeight.Bold,color=White);content()}}
+}
+@Composable private fun CollectionDropdown(items:List<StudyCollection>,selected:Long,onSelect:(Long)->Unit){
+ var expanded by remember{mutableStateOf(false)}
+ Box{
+  OutlinedButton(onClick={expanded=true},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(13.dp)){Text(items.firstOrNull{it.id==selected}?.name?:"Choose collection",modifier=Modifier.weight(1f),textAlign=TextAlign.Start);Icon(Icons.Default.ExpandMore,null)}
+  DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}){items.forEach{DropdownMenuItem(text={Text(it.name)},onClick={expanded=false;onSelect(it.id)})}}
+ }
+}
+@Composable private fun CollectionTile(name:String,subtitle:String,onClick:()->Unit){
+ Card(Modifier.fillMaxWidth().clickable{onClick()},colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){Row(Modifier.padding(15.dp),verticalAlignment=Alignment.CenterVertically){Box(Modifier.size(40.dp).background(Yellow.copy(alpha=.13f),RoundedCornerShape(12.dp)),contentAlignment=Alignment.Center){Icon(Icons.Default.FolderOpen,null,tint=Yellow)};Column(Modifier.weight(1f).padding(start=12.dp)){Text(name,color=White,fontWeight=FontWeight.Bold);Text(subtitle,color=Muted,fontSize=11.sp,modifier=Modifier.padding(top=3.dp))};Icon(Icons.Default.ChevronRight,null,tint=Muted)}}
+}
+@Composable private fun MiniMetric(value:String,label:String,modifier:Modifier){
+ Card(modifier,colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(15.dp)){Column(Modifier.padding(13.dp)){Text(value,fontSize=21.sp,fontWeight=FontWeight.Bold,color=White);Text(label,fontSize=10.sp,color=Muted)}}
+}
+@Composable private fun EmptyCard(title:String,description:String){
+ Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){Column(Modifier.padding(18.dp)){Text(title,fontWeight=FontWeight.Bold,color=White);Text(description,fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=5.dp))}}
+}
+private fun readLongArray(json:String): List<Long> = try{val a=JSONArray(json);(0 until a.length()).map{a.optLong(it)}}catch(_:Exception){emptyList()}
+private fun displayAnswer(q:StudyQuestion,raw:String):String=if(q.type=="word_order"){val words=QuestionSelector.choices(q.choicesJson);raw.split(",").mapNotNull{it.toIntOrNull()}.mapNotNull{words.getOrNull(it)}.joinToString(" ")}else raw.ifBlank{"Not answered"}
