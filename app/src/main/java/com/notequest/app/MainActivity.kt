@@ -136,6 +136,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val selectedCollection=collections.firstOrNull{it.id==selectedCollectionId}
  val currentDay=LocalDate.now(ZoneId.of("Asia/Colombo")).toString()
  val notes by remember(selectedCollectionId){dao.observeNotes(selectedCollectionId)}.collectAsState(initial=emptyList())
+ val allNotes by dao.observeAllNotes().collectAsState(initial=emptyList())
+ var questionCounts by remember{mutableStateOf<Map<Long,Int>>(emptyMap())}
 
  val galleryPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)){uris:List<Uri>->
   if(uris.isNotEmpty()){
@@ -265,11 +267,29 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   }
  }
 
- LaunchedEffect(Unit){key=vault.read()}
+ LaunchedEffect(Unit){
+  key=vault.read()
+  router.fallbackNotice={message->toast=message}
+ }
+ LaunchedEffect(collections,questionCountTotal){
+  questionCounts=collections.associate{it.id to dao.getQuestions(it.id).size}
+ }
  LaunchedEffect(collections){if(selectedCollectionId==0L&&collections.isNotEmpty())selectedCollectionId=collections.first().id}
  LaunchedEffect(key,collections){if(key.isNotBlank()&&key==vault.read()){for(collection in collections){for(note in dao.getNotes(collection.id)){if(note.analysisComplete&&dao.countQuestionsForNote(note.id)==0)QuestionBankWorker.schedule(activity,collection.id,note.id)}}}}
- LaunchedEffect(toast){if(toast.isNotBlank()){kotlinx.coroutines.delay(3500);toast=""}}
+ LaunchedEffect(toast){if(toast.isNotBlank()){kotlinx.coroutines.delay(2000);if(toast.isNotBlank())toast=""}}
 
+ BackHandler(enabled=page!="Home"&&!processing){
+  when(page){
+   "Collection"->page="Chats"
+   "NoteDetail"->page="Summary"
+   "QuizRun"->{
+    scope.launch{activeSession?.let{s->dao.saveAnswers(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString())}}
+    page="Quiz"
+   }
+   "Results"->page="Quiz"
+   else->page="Home"
+  }
+ }
  fun restoreAnswers(session:QuizSession){
   answers.clear()
   val json=runCatching{JSONObject(session.answersJson)}.getOrDefault(JSONObject())
@@ -337,8 +357,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       if(selectedNote?.collectionId==c.id)selectedNote=null
       toast="Collection deleted."
      }})
-     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,{photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}},{startPhotoProcessing(photoQueue.toList())})
-     "Summary"->SummaryScreen(collections,selectedCollectionId,{selectedCollectionId=it},notes,{note->selectedNote=note;page="NoteDetail"})
+     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,{showPhotoQueue=true},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}},{startPhotoProcessing(photoQueue.toList())})
+     "Summary"->SummaryScreen(collections,allNotes,{note->selectedNote=note;page="NoteDetail"})
      "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"},{note->
       scope.launch{
        val analysis=GeminiClient(vault.read(),router).analyzeNotes(note.rawText)
@@ -356,7 +376,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
        }else toast="Analysis failed: "+(analysis.exceptionOrNull()?.message?:"Unknown error")
       }
      })
-     "Quiz"->QuizHomeScreen(collections,selectedCollectionId,{selectedCollectionId=it},questionCount,quizMessage,{quizMessage=""},{scope.launch{collections.firstOrNull{it.id==selectedCollectionId}?.let{startQuiz(it)}}})
+     "Quiz"->QuizHomeScreen(collections,questionCounts,questionCount,quizMessage,{quizMessage=""},{collection->scope.launch{startQuiz(collection)}})
      "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,{questionIndex=it},{scope.launch{activeSession?.let{s->dao.saveAnswers(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString())}}},{scope.launch{submitQuiz()}})
      "Results"->ResultsScreen(resultSession,resultQuestions,resultAnswers,{page="Progress"})
      "Progress"->ProgressScreen(completed,collections,noteCount,questionCountTotal)
