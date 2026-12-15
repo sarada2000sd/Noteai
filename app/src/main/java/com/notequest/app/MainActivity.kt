@@ -838,8 +838,12 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
   }
   SettingsCard("Backup & restore"){
    Text("Export or restore collections, notes, question bank, quiz history and progress. Photos are never included.",fontSize=11.sp,color=Muted)
-   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(onClick=onExport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Download,null);Text("  Export")};OutlinedButton(onClick=onImport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Upload,null);Text("  Restore")}}
-    Text("Study data stays on this device. Selected photos and note text are sent to Gemini only when AI processing is requested. The app does not upload its database to a cloud service.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(bottom=20.dp))
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+    OutlinedButton(onClick=onExport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Download,null);Text("  Export")}
+    OutlinedButton(onClick=onImport,modifier=Modifier.weight(1f),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Upload,null);Text("  Restore")}
+   }
+  }
+  Text("Study data stays on this device. Selected photos and note text are sent to Gemini only when AI processing is requested. The app does not upload its database to a cloud service.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(bottom=4.dp))
   SettingsCard("Data management"){
    Text("Delete one collection from Chats, or clear every collection, note, question and quiz result stored on this device.",fontSize=11.sp,color=Muted)
    OutlinedButton(onClick={showClearDialog=true},modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.outlinedButtonColors(contentColor=Red),border=BorderStroke(1.dp,Red.copy(alpha=.65f)),shape=RoundedCornerShape(12.dp)){
@@ -847,7 +851,6 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
    }
    Text("Your Gemini API key and model preferences will be kept.",fontSize=10.sp,color=Muted)
   }
-
  }
  if(showClearDialog){
   AlertDialog(
