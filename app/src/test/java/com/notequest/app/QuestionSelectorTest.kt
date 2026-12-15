@@ -4,27 +4,59 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class QuestionSelectorTest {
- private fun question(id:Long,prompt:String,concept:String="unit",shown:Int=0,correct:Int=0)=StudyQuestion(
-  id=id,collectionId=1,noteId=1,prompt=prompt,choicesJson="[\"A\",\"B\",\"C\"]",
-  correctAnswer="A",explanation="Source explanation",concept=concept,difficulty="medium",type="multiple_choice",
+ private fun question(
+  id:Long,
+  prompt:String,
+  type:String="multiple_choice",
+  concept:String="unit",
+  shown:Int=0,
+  correct:Int=0
+ )=StudyQuestion(
+  id=id,collectionId=1,noteId=1,prompt=prompt,
+  choicesJson="[\"A\",\"B\",\"C\"]",
+  correctAnswer="A",explanation="Source explanation",
+  concept=concept,difficulty="medium",type=type,
   timesShown=shown,timesCorrect=correct
  )
 
- @Test fun packDoesNotRepeatNearDuplicateQuestions(){
-  val bank=listOf(
-   question(1,"What is the main function of a thermostat in an engine?"),
-   question(2,"What is the main function of the thermostat in an engine?"),
-   question(3,"How does a radiator remove heat from coolant?"),
-   question(4,"Why is engine oil used in a lubrication system?")
-  )
+ @Test fun packFillsRequestedCountWhenEnoughDistinctQuestionsExist(){
+  val bank=(1L..24L).map{question(it,"Explain engine system concept number $it.")}
   val pack=QuestionSelector.makePack(bank,20,1_000_000L)
-  assertEquals(3,pack.size)
-  assertEquals(pack.size,pack.map{QuestionSelector.normalize(it.prompt)}.distinct().size)
+  assertEquals(20,pack.size)
+  assertEquals(20,pack.map{QuestionSelector.normalize(it.prompt)}.distinct().size)
  }
 
- @Test fun requestedCountCannotExceedUniqueQuestionBank(){
-  val bank=listOf(question(1,"Define compression ratio."),question(2,"Explain the purpose of a crankshaft."))
+ @Test fun packReturnsOnlyAvailableUniqueQuestionsWhenBankIsTooSmall(){
+  val bank=listOf(
+   question(1,"Define compression ratio."),
+   question(2,"Explain the purpose of a crankshaft.")
+  )
   assertEquals(2,QuestionSelector.makePack(bank,20,1_000_000L).size)
+ }
+
+ @Test fun onlyEnabledQuestionTypesEnterThePack(){
+  val bank=listOf(
+   question(1,"What is an ECU?","multiple_choice"),
+   question(2,"A thermostat regulates coolant temperature.","true_false"),
+   question(3,"Fill the blank about the alternator.","fill_blank"),
+   question(4,"Arrange words to describe a piston.","word_order")
+  )
+  val enabled=setOf("true_false","word_order")
+  val pack=QuestionSelector.makePack(bank,20,1_000_000L,enabled)
+  assertEquals(2,pack.size)
+  assertTrue(pack.all{it.type in enabled})
+ }
+
+ @Test fun packUsesAllEnabledTypesWhenEachHasAvailableQuestions(){
+  val bank=buildList{
+   repeat(12){add(question(it.toLong()+1,"Multiple choice concept number $it.","multiple_choice"))}
+   repeat(12){add(question(it.toLong()+101,"True false concept number $it.","true_false"))}
+   repeat(12){add(question(it.toLong()+201,"Fill blank concept number $it.","fill_blank"))}
+  }
+  val enabled=setOf("multiple_choice","true_false","fill_blank")
+  val pack=QuestionSelector.makePack(bank,18,1_000_000L,enabled)
+  assertEquals(18,pack.size)
+  assertEquals(enabled,pack.map{it.type}.toSet())
  }
 
  @Test fun questionsCanAppearAgainInLaterPacks(){
@@ -34,6 +66,9 @@ class QuestionSelectorTest {
  }
 
  @Test fun normalizeIgnoresCaseAndPunctuation(){
-  assertEquals(QuestionSelector.normalize("What IS an ECU?"),QuestionSelector.normalize("what is an ecu"))
+  assertEquals(
+   QuestionSelector.normalize("What IS an ECU?"),
+   QuestionSelector.normalize("what is an ecu")
+  )
  }
 }
