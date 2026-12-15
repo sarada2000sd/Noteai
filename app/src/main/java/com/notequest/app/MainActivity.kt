@@ -118,7 +118,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
       val bankResult=GeminiClient(vault.read(),router).generateQuestions(selectedCollection.id,noteId,pair.second.fullNote)
       if(bankResult.isSuccess){
-      val bank=bankResult.getOrThrow().map{q->StudyQuestion(collectionId=selectedCollection.id,noteId=noteId,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,concept=q.concept,difficulty=q.difficulty,type=q.type)}
+      val bank=bankResult.getOrThrow().map{q->StudyQuestion(collectionId=selectedCollection.id,noteId=noteId,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,difficulty=q.difficulty,type=q.type)}
       if(bank.isNotEmpty())dao.addQuestions(bank) else QuestionBankWorker.schedule(activity,selectedCollection.id,noteId)
       toast="Notes saved. " + bank.size + " questions added."
       }else{
