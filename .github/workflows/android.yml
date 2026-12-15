@@ -1,28 +1,48 @@
-name: Android APK
+name: NoteQuest Android CI
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: notequest-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
+  test-and-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Generate Gradle wrapper
-        run: gradle wrapper --gradle-version 8.11.1
+
+      - name: Verify Gradle
+        run: gradle --version
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
       - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: NoteQuest-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 14
