@@ -118,7 +118,9 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       processStage="Building question bank";processMessage="Generating source-grounded questions";processProgress=0.91f
       val bankResult=GeminiClient(vault.read(),router).generateQuestions(selectedCollection.id,noteId,pair.second.fullNote)
       if(bankResult.isSuccess){
+      val existing=dao.getQuestions(selectedCollection.id)
       val bank=bankResult.getOrThrow().map{q->StudyQuestion(collectionId=selectedCollection.id,noteId=noteId,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,difficulty=q.difficulty,type=q.type)}
+       .filter{candidate->existing.none{QuestionSelector.isSimilarQuestion(candidate.prompt,it.prompt)}}
       if(bank.isNotEmpty())dao.addQuestions(bank) else QuestionBankWorker.schedule(activity,selectedCollection.id,noteId)
       toast="Notes saved. " + bank.size + " questions added."
       }else{
@@ -405,7 +407,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   if(wrong.isEmpty())EmptyCard("Perfect score","You answered every question correctly.")
   else LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=22.dp)){items(wrong,key={it.id}){q->
    val raw=answers[q.id].orEmpty();val user=displayAnswer(q,raw)
-   Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text(q.prompt,fontWeight=FontWeight.Bold,color=White);Text("Your answer: "+user,fontSize=12.sp,color=Red,modifier=Modifier.padding(top=9.dp));Text("Correct answer: "+q.correctAnswer,fontSize=12.sp,color=Green,modifier=Modifier.padding(top=5.dp));Text(q.explanation,fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=8.dp))}}
+   Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text(q.prompt,fontWeight=FontWeight.Bold,color=White);Text("Your answer: "+user,fontSize=12.sp,color=Red,modifier=Modifier.padding(top=9.dp));Text("Correct answer: "+q.correctAnswer,fontSize=12.sp,color=Green,modifier=Modifier.padding(top=5.dp));Text(q.explanation,fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=8.dp));Text("Source evidence: "+q.sourceEvidence,fontSize=11.sp,color=Yellow,modifier=Modifier.padding(top=7.dp))}}
   }}
  }
 }
