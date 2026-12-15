@@ -661,15 +661,74 @@ private val QUESTION_TYPE_OPTIONS=listOf(
 @Composable private fun ScreenTitle(title:String,subtitle:String){
  Column(Modifier.padding(top=9.dp,bottom=13.dp)){Text(title,fontSize=27.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.7).sp,color=White);Text(subtitle,fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=4.dp))}
 }
-@Composable private fun HomeScreen(collections:List<StudyCollection>,notes:Int,questions:Int,completed:Int,onCollections:()->Unit,onQuiz:()->Unit){
+@Composable private fun DailyPackActionCard(
+ candidateCount:Int,totalEligible:Int,readyCount:Int,progress:Int,running:Boolean,failure:String,onBuild:()->Unit
+){
+ Card(modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(18.dp)){
+  Column(Modifier.padding(13.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+   Button(
+    onClick=onBuild,enabled=candidateCount>0&&!running,
+    modifier=Modifier.fillMaxWidth().height(52.dp),
+    colors=ButtonDefaults.buttonColors(containerColor=Green,contentColor=Ink,disabledContainerColor=if(readyCount>0)Green.copy(alpha=.24f) else Panel2,disabledContentColor=Muted),
+    shape=RoundedCornerShape(18.dp)
+   ){
+    Icon(if(running)Icons.Default.Sync else Icons.Default.CalendarToday,null)
+    Text(when{
+     running->"  BUILDING TODAY'S PACK"
+     candidateCount>0&&failure.isNotBlank()->"  RETRY TODAY QUIZ PACK"
+     candidateCount>0->"  TODAY QUIZ PACK"
+     totalEligible>0->"  TODAY'S PACKS READY"
+     else->"  TODAY QUIZ PACK"
+    },fontWeight=FontWeight.ExtraBold,letterSpacing=.8.sp)
+   }
+   when{
+    running->{
+     Row(verticalAlignment=Alignment.CenterVertically){
+      Text("Working · $progress%",fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=Green)
+      Spacer(Modifier.weight(1f))
+      Text("$readyCount / $totalEligible chats ready",fontSize=10.sp,color=Muted)
+     }
+     LinearProgressIndicator(progress={progress.coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth(),color=Green,trackColor=Panel2)
+    }
+    candidateCount>0->Text("$candidateCount chat(s) ready for a daily pack. Each chat is prepared only once per day.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
+    totalEligible>0->Text("All $totalEligible eligible chat pack(s) are ready for today. New chats with completed notes can be added later.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
+    else->Text("Add a completed note to a chat to enable today's quiz pack.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
+   }
+   if(failure.isNotBlank()&&!running&&candidateCount>0)Text(failure,fontSize=10.sp,color=Red,lineHeight=14.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
+  }
+ }
+}
+
+@Composable private fun HomeScreen(
+ collections:List<StudyCollection>,notes:Int,questions:Int,completed:Int,
+ dailyCandidates:Int,dailyEligible:Int,dailyReady:Int,dailyProgress:Int,dailyRunning:Boolean,dailyFailure:String,
+ onBuildDaily:()->Unit,onCollections:()->Unit,onQuiz:()->Unit
+){
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(15.dp)){
   Text("YOUR STUDY DASHBOARD",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.5.sp,color=Muted)
-  Text("Make today\ncount.",fontSize=39.sp,lineHeight=43.sp,fontWeight=FontWeight.Black,color=White)
+  Text("Make today\\ncount.",fontSize=39.sp,lineHeight=43.sp,fontWeight=FontWeight.Black,color=White)
   Card(colors=CardDefaults.cardColors(containerColor=Yellow),shape=RoundedCornerShape(24.dp),modifier=Modifier.fillMaxWidth()){
-   Column(Modifier.padding(20.dp)){Text("YOUR NEXT SESSION",fontSize=10.sp,fontWeight=FontWeight.ExtraBold,letterSpacing=1.2.sp,color=Ink);Text("A little progress adds up.",fontSize=23.sp,fontWeight=FontWeight.Bold,color=Ink,modifier=Modifier.padding(top=9.dp));Text("Build a habit, one question at a time.",fontSize=12.sp,color=Ink.copy(alpha=.75f),modifier=Modifier.padding(top=4.dp));Button(onClick=onQuiz,modifier=Modifier.padding(top=15.dp),colors=ButtonDefaults.buttonColors(containerColor=Ink,contentColor=White),shape=RoundedCornerShape(13.dp)){Text("Start learning");Icon(Icons.Default.ArrowForward,null,Modifier.padding(start=7.dp))}}
+   Column(Modifier.padding(20.dp)){
+    Text("YOUR NEXT SESSION",fontSize=10.sp,fontWeight=FontWeight.ExtraBold,letterSpacing=1.2.sp,color=Ink)
+    Text("A little progress adds up.",fontSize=23.sp,fontWeight=FontWeight.Bold,color=Ink,modifier=Modifier.padding(top=9.dp))
+    Text("Build a habit, one question at a time.",fontSize=12.sp,color=Ink.copy(alpha=.75f),modifier=Modifier.padding(top=4.dp))
+    Button(onClick=onQuiz,modifier=Modifier.padding(top=15.dp),colors=ButtonDefaults.buttonColors(containerColor=Ink,contentColor=Color.White),shape=RoundedCornerShape(13.dp)){
+     Text("Start learning",color=Color.White)
+     Icon(Icons.Default.ArrowForward,null,Modifier.padding(start=7.dp),tint=Color.White)
+    }
+   }
   }
-  Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){MiniMetric(notes.toString(),"Notes",Modifier.weight(1f));MiniMetric(questions.toString(),"Questions",Modifier.weight(1f));MiniMetric(completed.toString(),"Quizzes",Modifier.weight(1f))}
-  Row(verticalAlignment=Alignment.CenterVertically){Text("Your collections",fontWeight=FontWeight.Bold,fontSize=18.sp,color=White);Spacer(Modifier.weight(1f));TextButton(onClick=onCollections){Text("See all",color=Yellow)}}
+  DailyPackActionCard(dailyCandidates,dailyEligible,dailyReady,dailyProgress,dailyRunning,dailyFailure,onBuildDaily)
+  Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+   MiniMetric(notes.toString(),"Notes",Modifier.weight(1f))
+   MiniMetric(questions.toString(),"Questions",Modifier.weight(1f))
+   MiniMetric(completed.toString(),"Quizzes",Modifier.weight(1f))
+  }
+  Row(verticalAlignment=Alignment.CenterVertically){
+   Text("Your collections",fontWeight=FontWeight.Bold,fontSize=18.sp,color=White)
+   Spacer(Modifier.weight(1f))
+   TextButton(onClick=onCollections){Text("See all",color=Yellow)}
+  }
   if(collections.isEmpty())EmptyCard("No collections yet","Create your first study collection to begin.")
   else collections.take(4).forEach{CollectionTile(it.name,"Open notes and quiz bank",onCollections)}
  }
@@ -810,7 +869,11 @@ private val QUESTION_TYPE_OPTIONS=listOf(
  }
 }
 
-@Composable private fun CollectionScreen(collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,selectedPhotoCount:Int,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onQuiz:()->Unit,onRetry:()->Unit,onEditQuestionTypes:()->Unit){
+@Composable private fun CollectionScreen(
+ collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,
+ selectedPhotoCount:Int,photoSessionUsedToday:Boolean,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onRetry:()->Unit,onEditQuestionTypes:()->Unit
+){
+ val lastSuccessfulNote=notes.firstOrNull{it.analysisComplete}
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp)){
   ScreenTitle(collection?.name?:"Collection","Your notes, full study material and question bank.")
   Card(Modifier.fillMaxWidth().padding(bottom=10.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(15.dp)){
@@ -822,10 +885,20 @@ private val QUESTION_TYPE_OPTIONS=listOf(
     TextButton(onClick=onEditQuestionTypes){Icon(Icons.Default.Edit,null,tint=Yellow);Text(" Edit",color=Yellow)}
    }
   }
-  Button(onClick=onAdd,enabled=!processing,modifier=Modifier.fillMaxWidth().height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(15.dp)){Icon(Icons.Default.AddPhotoAlternate,null);Text("  Add notebook photos")}
+  Button(onClick=onAdd,enabled=!processing&&!photoSessionUsedToday&&collection!=null&&collection.questionTypes.isNotBlank(),
+   modifier=Modifier.fillMaxWidth().height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(15.dp)){
+   Icon(Icons.Default.AddPhotoAlternate,null)
+   Text(if(photoSessionUsedToday)"  Photo session used today" else "  Add notebook photos")
+  }
+  if(photoSessionUsedToday)Text("One successful note upload is allowed per chat each day. You can add the next set after midnight.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=5.dp))
   if(processing){
    Card(Modifier.fillMaxWidth().padding(top=12.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){
-    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(modifier=Modifier.size(18.dp),strokeWidth=2.dp,color=Yellow);Text("  "+stage,fontWeight=FontWeight.Bold,color=White)};Text(message,color=Muted,fontSize=12.sp);LinearProgressIndicator(progress={progress.coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth(),color=Yellow,trackColor=Panel2);if(total>0)Text("Pages "+done+" of "+total,fontSize=11.sp,color=Muted)}
+    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+     Row(verticalAlignment=Alignment.CenterVertically){CircularProgressIndicator(modifier=Modifier.size(18.dp),strokeWidth=2.dp,color=Yellow);Text("  "+stage,fontWeight=FontWeight.Bold,color=White)}
+     Text(message,color=Muted,fontSize=12.sp)
+     LinearProgressIndicator(progress={progress.coerceIn(0f,1f)},modifier=Modifier.fillMaxWidth(),color=Yellow,trackColor=Panel2)
+     if(total>0)Text("Pages $done of $total",fontSize=11.sp,color=Muted)
+    }
    }
   }
   if(!processing&&stage=="Could not complete"){
@@ -836,16 +909,34 @@ private val QUESTION_TYPE_OPTIONS=listOf(
      if(selectedPhotoCount>0){
       Text("$selectedPhotoCount selected photos are kept temporarily for retry.",fontSize=11.sp,color=Muted)
       Button(onClick=onRetry,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Refresh,null);Text("  Retry processing")}
-      TextButton(onClick=onAdd){Text("Change selected photos",color=Yellow)}
+      TextButton(onClick=onAdd,enabled=!photoSessionUsedToday){Text("Change selected photos",color=Yellow)}
+     }
+    }
+   }
+  }
+  if(lastSuccessfulNote!=null){
+   Card(Modifier.fillMaxWidth().padding(top=13.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){
+    Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+     Icon(Icons.Default.CheckCircle,null,tint=Green,modifier=Modifier.size(22.dp))
+     Column(Modifier.padding(start=10.dp).weight(1f)){
+      Text("Your last note was read successfully",fontWeight=FontWeight.Bold,color=Green,fontSize=12.sp)
+      Text(formatNoteDate(lastSuccessfulNote.createdAt),fontSize=10.sp,color=Muted,modifier=Modifier.padding(top=4.dp))
      }
     }
    }
   }
   if(notes.isNotEmpty()){
-   Button(onClick=onQuiz,modifier=Modifier.fillMaxWidth().padding(top=10.dp),colors=ButtonDefaults.buttonColors(containerColor=Panel2,contentColor=Yellow),shape=RoundedCornerShape(14.dp)){Icon(Icons.Default.PlayArrow,null);Text("  Start mixed quiz")}
    Text("Saved notes",fontSize=18.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=19.dp,bottom=9.dp))
-   notes.forEach{note->Card(Modifier.fillMaxWidth().padding(bottom=9.dp).clickable{onOpen(note)},colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text(note.title,color=White,fontWeight=FontWeight.Bold);Text(note.pageCount.toString()+" pages · "+note.fullText.length+" characters",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=4.dp));Text(note.summary.take(150),fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=8.dp))}}}
-  }else EmptyCard("No notes yet","Add photos of your notebook pages. Your original photos are never deleted from the gallery.")
+   notes.forEach{note->
+    Card(Modifier.fillMaxWidth().padding(bottom=9.dp).clickable{onOpen(note)},colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){
+     Column(Modifier.padding(15.dp)){
+      Text(note.title,color=White,fontWeight=FontWeight.Bold)
+      Text(formatNoteDate(note.createdAt)+" · "+note.pageCount+" pages",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=4.dp))
+      Text(note.summary.take(150),fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=8.dp))
+     }
+    }
+   }
+  }else EmptyCard("No notes yet","Choose your question types, then add notebook photos from the camera or gallery.")
   Text("Photos are processed temporarily. Raw extraction and complete study notes are saved locally; image files are not stored in NoteQuest.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=8.dp,bottom=22.dp))
  }
 }
