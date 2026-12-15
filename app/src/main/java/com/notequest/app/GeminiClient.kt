@@ -118,15 +118,30 @@ SOURCE:
 $text"""
   val response=generate(AiTask.QUESTION_GENERATION,prompt).getOrThrow()
   val arr=JSONObject(cleanJson(response)).optJSONArray("questions")?:JSONArray()
-  (0 until arr.length()).mapNotNull{i->
-   val o=arr.optJSONObject(i)?:return@mapNotNull null
-   val q=o.optString("question").trim();val ans=o.optString("answer").trim()
-   if(q.isBlank()||ans.isBlank())return@mapNotNull null
-   val c=o.optJSONArray("choices")?:JSONArray()
-   val choices=(0 until c.length()).map{c.optString(it)}
-   if(choices.isEmpty())return@mapNotNull null
-   GeneratedQuestion(q,choices,ans,o.optString("explanation"),o.optString("concept","general"),o.optString("difficulty","medium"),o.optString("type","multiple_choice"))
+  val accepted=mutableListOf<GeneratedQuestion>()
+  for(i in 0 until arr.length()){
+   val o=arr.optJSONObject(i)?:continue
+   val q=o.optString("question").trim()
+   val ans=o.optString("answer").trim()
+   val type=o.optString("type","multiple_choice").lowercase()
+   if(q.isBlank()||ans.isBlank()||type !in setOf("multiple_choice","true_false","fill_blank","word_order"))continue
+   val choiceArray=o.optJSONArray("choices")?:JSONArray()
+   val choices=(0 until choiceArray.length()).map{choiceArray.optString(it).trim()}.filter{it.isNotBlank()}
+   if(choices.size<2)continue
+   val valid=when(type){
+    "true_false"->choices.size==2&&choices.any{QuestionSelector.normalize(it)==QuestionSelector.normalize(ans)}
+    "word_order"->{
+     val expected=QuestionSelector.normalize(ans).split(" ").filter{it.isNotBlank()}.sorted()
+     val supplied=choices.flatMap{QuestionSelector.normalize(it).split(" ")}.filter{it.isNotBlank()}.sorted()
+     expected.size>=3&&expected==supplied
+    }
+    else->choices.size>=3&&choices.any{QuestionSelector.normalize(it)==QuestionSelector.normalize(ans)}
+   }
+   if(!valid)continue
+   if(accepted.any{QuestionSelector.isSimilarQuestion(it.prompt,q)})continue
+   accepted.add(GeneratedQuestion(q,choices,ans,o.optString("explanation").ifBlank{"Review the related saved note."},o.optString("concept","general").ifBlank{"general"},o.optString("difficulty","medium").lowercase(),type))
   }
+  accepted
  }}
 
  private suspend fun generate(task:AiTask,prompt:String,image:ByteArray?=null,mimeType:String?=null):Result<String> = withContext(Dispatchers.IO){runCatching{
@@ -165,7 +180,7 @@ $text"""
 
  private fun isRetryable(e:Exception):Boolean{
   val s=e.message.orEmpty().lowercase()
-  return s.contains("429")||s.contains("503")||s.contains("404")||s.contains("temporarily")||s.contains("unavailable")||s.contains("timeout")
+  return s.contains("429")||s.contains("503")||s.contains("404")||s.contains("temporarily")||s.contains("unavailable")||s.contains("timeout")||(s.contains("400")&&(s.contains("unsupported")||s.contains("not support")||s.contains("invalid argument")))
  }
  private fun apiError(body:String):String=try{JSONObject(body).getJSONObject("error").optString("message","Request failed")}catch(_:Exception){"Request failed"}
  private fun cleanJson(text:String):String=text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
