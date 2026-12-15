@@ -26,11 +26,13 @@ class QuestionBankWorker(context:Context,params:WorkerParameters):CoroutineWorke
   Result.success()
  }
  companion object{
+  const val WORK_TAG="notequest_question_bank"
   private const val KEY_NOTE_ID="note_id"
   private const val KEY_COLLECTION_ID="collection_id"
   fun schedule(context:Context,collectionId:Long,noteId:Long){
    val request=OneTimeWorkRequestBuilder<QuestionBankWorker>()
     .setInputData(workDataOf(KEY_NOTE_ID to noteId,KEY_COLLECTION_ID to collectionId))
+    .addTag(WORK_TAG)
     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS)
     .build()
