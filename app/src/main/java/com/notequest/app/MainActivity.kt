@@ -247,6 +247,37 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   }
  }
 
+ fun buildTodayQuizPacks(){
+  if(dailyPackRunning){toast="Today's quiz packs are already being prepared.";return}
+  scope.launch{
+   var scheduled=0
+   val freshCollections=dao.getCollections()
+   for(collection in freshCollections){
+    val hasReadyNote=dao.getNotes(collection.id).any{it.analysisComplete&&it.fullText.isNotBlank()}
+    val types=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}
+    if(!hasReadyNote||types.isEmpty())continue
+    val existing=dao.getDailyQuizPack(collection.id,currentDay)
+    if(existing?.status in setOf("READY","QUEUED","WORKING"))continue
+    val request=router.questionCount()
+    dao.putDailyQuizPack(
+     DailyQuizPack(
+      collectionId=collection.id,
+      dayKey=currentDay,
+      status="QUEUED",
+      progress=0,
+      requestedCount=request,
+      actualCount=0,
+      message="Waiting to prepare today's pack."
+     )
+    )
+    DailyQuizPackWorker.schedule(activity,collection.id,currentDay)
+    scheduled++
+   }
+   if(scheduled==0)toast="No new chat packs are available today. Add a completed note in a new chat to enable this button."
+   else toast="Preparing today's quiz packs for $scheduled chat(s)."
+  }
+ }
+
  val exportLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
   if(uri!=null)scope.launch{
    runCatching{
@@ -325,24 +356,51 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  }
  suspend fun startQuiz(collection:StudyCollection){
   quizMessage=""
-  val enabledTypes=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
-  val open=dao.getOpenSessionForDay(collection.id,currentDay)
-  if(open!=null){
-   val bank=dao.getQuestions(collection.id).filter{it.type in enabledTypes}
-   val ids=readLongArray(open.questionIdsJson)
-   val order=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
-   if(order.isNotEmpty()){activeSession=open;activeQuestions=order;restoreAnswers(open);questionIndex=0;page="QuizRun";return}
-  }
-  val bank=dao.getQuestions(collection.id).filter{it.type in enabledTypes}
-  if(bank.isEmpty()){
-   quizMessage="No questions are available for the enabled types yet. Add notebook pages or edit the question types."
+  val completedToday=dao.getCompletedToday(collection.id,currentDay)
+  if(completedToday!=null){
+   quizMessage="You've completed today's quiz for this collection. A new pack will be available tomorrow."
    return
   }
-  val pack=QuestionSelector.makePack(bank,questionCount)
-  if(pack.isEmpty()){quizMessage="No questions are available yet.";return}
-  val sessionId=dao.addSession(QuizSession(collectionId=collection.id,dayKey=currentDay,questionIdsJson=JSONArray(pack.map{it.id}).toString(),total=pack.size))
+  val open=dao.getOpenSessionForDay(collection.id,currentDay)
+  if(open!=null){
+   val bank=dao.getQuestions(collection.id)
+   val ids=readLongArray(open.questionIdsJson)
+   val order=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
+   if(order.isNotEmpty()){
+    activeSession=open;activeSessionId=open.id;activeQuestions=order
+    restoreAnswers(open);questionIndex=open.currentIndex.coerceIn(0,order.lastIndex)
+    page="QuizRun";return
+   }
+  }
+  val dailyPack=dao.getDailyQuizPack(collection.id,currentDay)
+  if(dailyPack?.status!="READY"){
+   quizMessage="Today's pack is not ready yet. Use Today Quiz Pack on the Home or Quiz tab first."
+   return
+  }
+  val bank=dao.getQuestions(collection.id)
+  val ids=readLongArray(dailyPack.questionIdsJson)
+  val pack=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
+  if(pack.size!=ids.size||pack.size!=dailyPack.requestedCount){
+   dao.putDailyQuizPack(dailyPack.copy(
+    status="FAILED",progress=0,actualCount=pack.size,
+    message="Some saved questions are missing. Generate today's pack again."
+   ))
+   quizMessage="Today's saved pack is incomplete. Use Today Quiz Pack to rebuild it."
+   return
+  }
+  val sessionId=dao.addSession(
+   QuizSession(
+    collectionId=collection.id,
+    dayKey=currentDay,
+    questionIdsJson=JSONArray(pack.map{it.id}).toString(),
+    total=pack.size,
+    currentIndex=0
+   )
+  )
   pack.forEach{dao.markShown(it.id,System.currentTimeMillis())}
-  activeSession=dao.getSession(sessionId);activeQuestions=pack;answers.clear();questionIndex=0;page="QuizRun"
+  val session=dao.getSession(sessionId)
+  activeSession=session;activeSessionId=sessionId
+  activeQuestions=pack;answers.clear();questionIndex=0;page="QuizRun"
  }
  suspend fun submitQuiz(){
   val session=activeSession?:return
@@ -350,14 +408,24 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   activeQuestions.forEach{q->
    val encoded=answers[q.id].orEmpty()
    val actual=if(q.type=="word_order"){
-    val words=QuestionSelector.choices(q.choicesJson);encoded.split(",").mapNotNull{it.toIntOrNull()}.mapNotNull{words.getOrNull(it)}.joinToString(" ")
+    val words=QuestionSelector.choices(q.choicesJson)
+    encoded.split(",").mapNotNull{it.toIntOrNull()}.mapNotNull{words.getOrNull(it)}.joinToString(" ")
    }else encoded
    val correct=QuestionSelector.normalize(actual)==QuestionSelector.normalize(q.correctAnswer)
    if(correct)score++
    dao.recordAnswer(q.id,if(correct)1 else 0,System.currentTimeMillis()+if(correct)3L*86_400_000 else 86_400_000)
   }
-  dao.submitSession(session.id,System.currentTimeMillis(),score,activeQuestions.size,((System.currentTimeMillis()-session.startedAt)/1000).coerceAtLeast(0))
-  resultSession=dao.getSession(session.id);resultQuestions=activeQuestions;resultAnswers=answers.toMap();activeSession=null;page="Results"
+  val answerJson=JSONObject(answers.mapKeys{it.key.toString()}).toString()
+  dao.saveQuizProgress(session.id,answerJson,questionIndex)
+  dao.submitSession(
+   session.id,System.currentTimeMillis(),score,activeQuestions.size,
+   ((System.currentTimeMillis()-session.startedAt)/1000).coerceAtLeast(0)
+  )
+  resultSessionId=session.id
+  resultSession=dao.getSession(session.id)
+  resultQuestions=activeQuestions
+  resultAnswers=answers.toMap()
+  activeSession=null;activeSessionId=0L;page="Results"
  }
 
  Box(Modifier.fillMaxSize()) {
