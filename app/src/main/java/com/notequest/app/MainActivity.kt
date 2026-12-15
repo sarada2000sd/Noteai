@@ -110,7 +110,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     if(result.isSuccess){
      val pair=result.getOrThrow()
      processStage="Saving notes";processMessage="Saving original extraction and complete study notes";processProgress=0.84f
-     val noteId=dao.addNote(StudyNote(collectionId=selectedCollection.id,title=pair.second.title,rawText=pair.first,fullText=pair.second.fullNote,summary=pair.second.summary,pageCount=uris.size))
+     val noteId=dao.addNote(StudyNote(collectionId=selectedCollection.id,title=pair.second.title,rawText=pair.first,fullText=pair.second.fullNote,summary=pair.second.summary,pageCount=uris.size,analysisComplete=pair.second.analysisCompleted))
      if(!pair.second.analysisCompleted){
       toast="Raw text saved. AI organization can be retried when online."
       processStage="Saved raw text";processMessage="Original extraction is safe on this device";processProgress=1f
@@ -119,9 +119,12 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       val bankResult=GeminiClient(vault.read(),router).generateQuestions(selectedCollection.id,noteId,pair.second.fullNote)
       if(bankResult.isSuccess){
       val bank=bankResult.getOrThrow().map{q->StudyQuestion(collectionId=selectedCollection.id,noteId=noteId,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,concept=q.concept,difficulty=q.difficulty,type=q.type)}
-      if(bank.isNotEmpty())dao.addQuestions(bank)
+      if(bank.isNotEmpty())dao.addQuestions(bank) else QuestionBankWorker.schedule(activity,selectedCollection.id,noteId)
       toast="Notes saved. " + bank.size + " questions added."
-      }else toast="Notes saved. Question generation can be retried later."
+      }else{
+       QuestionBankWorker.schedule(activity,selectedCollection.id,noteId)
+       toast="Notes saved. Question generation will retry when internet is available."
+      }
       processStage="Completed";processMessage="Your notes are saved on this device";processProgress=1f
      }
     }else{
@@ -168,6 +171,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
 
  LaunchedEffect(Unit){key=vault.read()}
  LaunchedEffect(collections){if(selectedCollectionId==0L&&collections.isNotEmpty())selectedCollectionId=collections.first().id}
+ LaunchedEffect(key,collections){if(key.isNotBlank()&&key==vault.read()){for(collection in collections){for(note in dao.getNotes(collection.id)){if(note.analysisComplete&&dao.countQuestionsForNote(note.id)==0)QuestionBankWorker.schedule(activity,collection.id,note.id)}}}}
  LaunchedEffect(toast){if(toast.isNotBlank()){kotlinx.coroutines.delay(3500);toast=""}}
 
  fun restoreAnswers(session:QuizSession){
@@ -234,7 +238,23 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      "Chats"->ChatsScreen(collections,newCollection,{newCollection=it},{name->scope.launch{val id=dao.addCollection(StudyCollection(name=name.trim()));selectedCollectionId=id;newCollection="";page="Collection"}},{c->selectedCollectionId=c.id;page="Collection"})
      "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,{photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}})
      "Summary"->SummaryScreen(collections,selectedCollectionId,{selectedCollectionId=it},notes,{note->selectedNote=note;page="NoteDetail"})
-     "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"})
+     "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"},{note->
+      scope.launch{
+       val analysis=GeminiClient(vault.read(),router).analyzeNotes(note.rawText)
+       if(analysis.isSuccess){
+        val a=analysis.getOrThrow()
+        val updated=note.copy(title=a.title,fullText=a.fullNote,summary=a.summary,analysisComplete=true)
+        dao.updateNote(updated);selectedNote=updated
+        val generated=GeminiClient(vault.read(),router).generateQuestions(updated.collectionId,updated.id,updated.fullText)
+        if(generated.isSuccess){
+         val bank=generated.getOrThrow().map{q->StudyQuestion(collectionId=updated.collectionId,noteId=updated.id,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,concept=q.concept,difficulty=q.difficulty,type=q.type)}
+         if(bank.isNotEmpty())dao.addQuestions(bank)
+         else QuestionBankWorker.schedule(activity,updated.collectionId,updated.id)
+        }else QuestionBankWorker.schedule(activity,updated.collectionId,updated.id)
+        toast="AI notes refreshed successfully."
+       }else toast="Analysis failed: "+(analysis.exceptionOrNull()?.message?:"Unknown error")
+      }
+     }
      "Quiz"->QuizHomeScreen(collections,selectedCollectionId,{selectedCollectionId=it},questionCount,quizMessage,{quizMessage=""},{scope.launch{collections.firstOrNull{it.id==selectedCollectionId}?.let{startQuiz(it)}}})
      "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,{questionIndex=it},{scope.launch{activeSession?.let{s->dao.saveAnswers(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString())}}},{scope.launch{submitQuiz()}})
      "Results"->ResultsScreen(resultSession,resultQuestions,resultAnswers,{page="Progress"})
