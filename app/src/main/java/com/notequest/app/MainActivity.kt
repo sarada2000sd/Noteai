@@ -17,6 +17,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
@@ -346,7 +347,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   Column(Modifier.fillMaxSize().padding(padding)){
    if(page !in listOf("QuizRun","Results","NoteDetail")){
     Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically){
-     Box(Modifier.size(36.dp).background(Color.White,RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center){Icon(Icons.Default.Edit,null,tint=Ink,modifier=Modifier.size(19.dp))}
+     Box(Modifier.size(36.dp).background(Color.White,RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center){Image(painterResource(com.notequest.app.R.drawable.ic_notequest_foreground),contentDescription="NoteQuest logo",modifier=Modifier.size(30.dp))}
      Column(Modifier.padding(start=10.dp)){Text("NOTEQUEST",fontSize=14.sp,fontWeight=FontWeight.Black,letterSpacing=2.sp,color=White);Text("Your personal study space",fontSize=10.sp,color=Muted)}
      Spacer(Modifier.weight(1f));Box(Modifier.size(8.dp).background(Yellow,CircleShape))
     }
