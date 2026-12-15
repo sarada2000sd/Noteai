@@ -1332,17 +1332,137 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
   }}
  }
 }
-@Composable private fun ProgressScreen(sessions:List<QuizSession>,collections:List<StudyCollection>,noteCount:Int,questionCount:Int){
- val total=sessions.sumOf{it.total};val correct=sessions.sumOf{it.score};val accuracy=if(total==0)0 else correct*100/total
+@Composable private fun ProgressScreen(
+ sessions:List<QuizSession>,
+ collections:List<StudyCollection>,
+ noteCount:Int,
+ questionCount:Int,
+ onOpen:(QuizSession)->Unit
+){
+ val total=sessions.sumOf{it.total}
+ val correct=sessions.sumOf{it.score}
+ val accuracy=if(total==0)0 else correct*100/total
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp)){
   ScreenTitle("Your progress","Track consistency, accuracy and learning activity.")
-  Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){MiniMetric("$accuracy%","Accuracy",Modifier.weight(1f));MiniMetric(sessions.size.toString(),"Quizzes",Modifier.weight(1f));MiniMetric(correct.toString(),"Correct",Modifier.weight(1f))}
-  Card(Modifier.fillMaxWidth().padding(top=14.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(18.dp)){Column(Modifier.padding(16.dp)){Text("Learning overview",fontWeight=FontWeight.Bold,color=White);Text("$noteCount saved notes · $questionCount questions in your bank",fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=7.dp));Text((sessions.sumOf{it.durationSeconds}/60).toString()+" minutes in completed quizzes",fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=4.dp))}}
+  Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+   MiniMetric("$accuracy%","Accuracy",Modifier.weight(1f))
+   MiniMetric(sessions.size.toString(),"Quizzes",Modifier.weight(1f))
+   MiniMetric(correct.toString(),"Correct",Modifier.weight(1f))
+  }
+  Card(Modifier.fillMaxWidth().padding(top=14.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(18.dp)){
+   Column(Modifier.padding(16.dp)){
+    Text("Learning overview",fontWeight=FontWeight.Bold,color=White)
+    Text("$noteCount saved notes · $questionCount questions in your bank",fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=7.dp))
+    Text((sessions.sumOf{it.durationSeconds}/60).toString()+" minutes in completed quizzes",fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=4.dp))
+   }
+  }
   Text("Recent quizzes",fontSize=18.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=18.dp,bottom=9.dp))
   if(sessions.isEmpty())EmptyCard("Your progress starts here","Complete a quiz to see your learning statistics.")
-  else sessions.take(20).forEach{session->val name=collections.firstOrNull{it.id==session.collectionId}?.name?:"Study collection";Card(Modifier.fillMaxWidth().padding(bottom=8.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(14.dp)){Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text(name,color=White,fontWeight=FontWeight.SemiBold);Text(session.total.toString()+" questions · "+LocalDate.ofEpochDay(session.submittedAt/86_400_000),color=Muted,fontSize=10.sp,modifier=Modifier.padding(top=3.dp))};Text(session.score.toString()+"/"+session.total,color=Yellow,fontWeight=FontWeight.Bold)}}}
+  else sessions.take(30).forEach{session->
+   val name=collections.firstOrNull{it.id==session.collectionId}?.name?:"Study collection"
+   Card(
+    Modifier.fillMaxWidth().padding(bottom=8.dp).clickable{onOpen(session)},
+    colors=CardDefaults.cardColors(containerColor=Panel),
+    shape=RoundedCornerShape(14.dp)
+   ){
+    Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+     Column(Modifier.weight(1f)){
+      Text(name,color=White,fontWeight=FontWeight.SemiBold)
+      Text(session.total.toString()+" questions · "+formatNoteDate(session.submittedAt),color=Muted,fontSize=10.sp,modifier=Modifier.padding(top=3.dp))
+      Text("Tap to review answers",color=Yellow,fontSize=10.sp,modifier=Modifier.padding(top=5.dp))
+     }
+     Text(session.score.toString()+"/"+session.total,color=Yellow,fontWeight=FontWeight.Bold)
+     Icon(Icons.Default.ChevronRight,null,tint=Muted,modifier=Modifier.padding(start=5.dp))
+    }
+   }
+  }
  }
 }
+
+@Composable private fun QuizReviewScreen(
+ session:QuizSession?,
+ allQuestions:List<StudyQuestion>,
+ allNotes:List<StudyNote>,
+ onBack:()->Unit
+){
+ if(session==null){
+  Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
+   Row(verticalAlignment=Alignment.CenterVertically){
+    IconButton(onClick=onBack){Icon(Icons.Default.ArrowBack,null,tint=White)}
+    Text("Quiz review",fontSize=21.sp,fontWeight=FontWeight.Bold,color=White)
+   }
+   EmptyCard("Quiz record unavailable","This quiz record may have been removed from this device.")
+  }
+  return
+ }
+ val questions=readLongArray(session.questionIdsJson).mapNotNull{id->allQuestions.firstOrNull{it.id==id}}
+ val answers=readAnswers(session.answersJson)
+ val wrong=questions.filter{question->
+  val raw=answers[question.id].orEmpty()
+  val actual=if(question.type=="word_order"){
+   val words=QuestionSelector.choices(question.choicesJson)
+   raw.split(",").mapNotNull{it.toIntOrNull()}.mapNotNull{words.getOrNull(it)}.joinToString(" ")
+  }else raw
+  QuestionSelector.normalize(actual)!=QuestionSelector.normalize(question.correctAnswer)
+ }
+ Column(Modifier.fillMaxSize().padding(horizontal=18.dp)){
+  Row(verticalAlignment=Alignment.CenterVertically){
+   IconButton(onClick=onBack){Icon(Icons.Default.ArrowBack,null,tint=White)}
+   Column{
+    Text("Quiz review",fontSize=22.sp,fontWeight=FontWeight.Bold,color=White)
+    Text(formatNoteDate(session.submittedAt),fontSize=10.sp,color=Muted)
+   }
+  }
+  Row(horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(vertical=9.dp)){
+   MiniMetric("${session.score}/${session.total}","Correct",Modifier.weight(1f))
+   MiniMetric((if(session.total>0)session.score*100/session.total else 0).toString()+"%","Accuracy",Modifier.weight(1f))
+   MiniMetric(wrong.size.toString(),"Review",Modifier.weight(1f))
+  }
+  if(wrong.isEmpty()){
+   EmptyCard("Perfect score","There are no incorrect answers in this quiz.")
+  }else{
+   Text("Incorrect answers",fontSize=17.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=7.dp,bottom=8.dp))
+   LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=22.dp)){
+    items(wrong,key={it.id}){question->
+     val user=displayAnswer(question,answers[question.id].orEmpty())
+     val note=allNotes.firstOrNull{it.id==question.noteId}
+     Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth()){
+      Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+       Text(question.prompt,color=White,fontWeight=FontWeight.Bold,fontSize=14.sp,lineHeight=20.sp)
+       Text("Your answer",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+       Text(user,color=Red,fontSize=13.sp)
+       Text("Correct answer",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+       Text(question.correctAnswer,color=Green,fontSize=13.sp)
+       Text("Explanation",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+       Text(question.explanation,color=White,fontSize=12.sp,lineHeight=18.sp)
+       if(question.sourceEvidence.isNotBlank()){
+        Text("Source evidence",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+        Text(question.sourceEvidence,color=Yellow,fontSize=11.sp,lineHeight=16.sp)
+       }
+       if(note!=null){
+        Divider(color=Panel2)
+        Text("From note: "+note.title,fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=White)
+        Text(note.summary.take(260),fontSize=11.sp,color=Muted,lineHeight=16.sp)
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}
+
+private fun readAnswers(json:String):Map<Long,String>{
+ val result=mutableMapOf<Long,String>()
+ val root=runCatching{JSONObject(json)}.getOrDefault(JSONObject())
+ val keys=root.keys()
+ while(keys.hasNext()){
+  val key=keys.next()
+  key.toLongOrNull()?.let{id->result[id]=root.optString(key)}
+ }
+ return result
+}
+
 @Composable private fun SettingsScreen(key:String,onKey:(String)->Unit,strategy:String,onStrategy:(String)->Unit,selectedModel:String,onModel:(String)->Unit,models:List<String>,search:String,onSearch:(String)->Unit,status:String,busy:Boolean,onRefresh:()->Unit,onSave:()->Unit,questionCount:Int,onQuestionCount:(Int)->Unit,onExport:()->Unit,onImport:()->Unit,onClearAllData:()->Unit){
  var showClearDialog by remember{mutableStateOf(false)}
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(13.dp)){
