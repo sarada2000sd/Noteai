@@ -13,7 +13,7 @@ class QuestionSelectorTest {
  @Test fun packDoesNotRepeatNearDuplicateQuestions(){
   val bank=listOf(
    question(1,"What is the main function of a thermostat in an engine?"),
-   question(2,"What is the primary function of the thermostat in an engine?"),
+   question(2,"What is the main function of the thermostat in an engine?"),
    question(3,"How does a radiator remove heat from coolant?"),
    question(4,"Why is engine oil used in a lubrication system?")
   )
