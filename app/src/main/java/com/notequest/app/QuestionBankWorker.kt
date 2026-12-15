@@ -31,7 +31,9 @@ class QuestionBankWorker(context:Context,params:WorkerParameters):CoroutineWorke
    .filter{q->q.type in missingTypes&&existing.none{QuestionSelector.isSimilarQuestion(it.prompt,q.prompt)}}
    .map{q->StudyQuestion(collectionId=collectionId,noteId=noteId,prompt=q.prompt,choicesJson=org.json.JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,difficulty=q.difficulty,type=q.type)}
   if(bank.isNotEmpty())dao.addQuestions(bank)
-  Result.success()
+  val generatedTypes=bank.map{it.type}.toSet()
+  if((missingTypes-generatedTypes).isNotEmpty()&&runAttemptCount<2)Result.retry()
+  else Result.success()
  }
  companion object{
   const val WORK_TAG="notequest_question_bank"
