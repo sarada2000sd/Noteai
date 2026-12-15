@@ -56,7 +56,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     return@withContext Result.failure()
    }
 
-   val requested=ModelRouter(applicationContext).questionCount().coerceIn(5,40)
+   val requested=pack.requestedCount.coerceIn(5,40)
    val allQuestions=dao.getQuestions(collectionId)
    var allowed=allQuestions.filter{it.type in enabledTypes}
    var selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
@@ -75,7 +75,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      .joinToString("\\n\\n--- Saved note: "){it.fullText}
      .take(65000)
     val latestNote=notes.maxByOrNull{it.createdAt}!!
-    val generationCount=(missing*2+enabledTypes.size*2).coerceIn(12,40)
+    val generationCount=(missing+5).coerceIn(8,30)
     update("WORKING",42,"Asking Gemini to fill the missing question formats…",actual=selected.size)
 
     val generated=GeminiClient(apiKey,ModelRouter(applicationContext))
@@ -123,6 +123,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    val ids=JSONArray(selected.map{it.id}).toString()
    update("READY",100,"Today's quiz pack is ready.",ids,selected.size)
    Result.success()
+  }catch(cancelled:kotlinx.coroutines.CancellationException){
+   throw cancelled
   }catch(error:Exception){
    val reason=error.message?: "An unexpected error interrupted pack generation."
    update("FAILED",0,"Today's pack was not completed: $reason")
