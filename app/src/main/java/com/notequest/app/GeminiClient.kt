@@ -163,7 +163,7 @@ $text"""
   for(model in candidates.take(3)){
    try{
     val parts=JSONArray().put(JSONObject().put("text",prompt))
-    if(image!=null)parts.put(JSONObject().put("inline_data",JSONObject().put("mime_type",mimeType?:"image/jpeg").put("data",android.util.Base64.encodeToString(image,android.util.Base64.NO_WRAP))))
+    if(image!=null)parts.put(JSONObject().put("inlineData",JSONObject().put("mimeType",mimeType?:"image/jpeg").put("data",android.util.Base64.encodeToString(image,android.util.Base64.NO_WRAP))))
     val content=JSONObject().put("role","user").put("parts",parts)
     val body=JSONObject().put("contents",JSONArray().put(content)).put("generationConfig",JSONObject().put("temperature",0.2).put("maxOutputTokens",8192))
     if(task==AiTask.NOTE_ANALYSIS||task==AiTask.QUESTION_GENERATION)body.getJSONObject("generationConfig").put("responseMimeType","application/json")
@@ -198,9 +198,9 @@ $text"""
    withContext(Dispatchers.Main){onProgress(index,uris.size,"Reading page ${index+1} of ${uris.size}")}
    val input=context.contentResolver.openInputStream(uri)?:error("Cannot open selected image ${index+1}.")
    val bytes=input.use{it.readBytes()}
-   val image=downscale(bytes)
-   val mime=if(image.size>0)"image/jpeg" else "image/jpeg"
-   val page=extractPage(image,mime).getOrThrow()
+   require(bytes.isNotEmpty()){"Page ${index+1} is empty or could not be read."}
+   val image=downscale(bytes,index+1)
+   val page=extractPage(image,"image/jpeg").getOrElse{error("Page ${index+1} failed: ${it.message?: "Gemini request failed"}")}
    raw.append("\n\n--- Page ${index+1} ---\n").append(page)
    withContext(Dispatchers.Main){onProgress(index+1,uris.size,"Read ${index+1} of ${uris.size} pages")}
   }
@@ -208,10 +208,30 @@ $text"""
   val analysis=analyzeNotes(rawText).getOrElse{NoteAnalysis("Unprocessed extraction",rawText,"AI organization did not complete. The original extracted text has been retained. Retry analysis when the connection is available.",false)}
   rawText to analysis
  }}
- private fun downscale(bytes:ByteArray):ByteArray{
-  val options=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
-  var sample=1;while(options.outWidth/sample>1800||options.outHeight/sample>1800)sample*=2
-  val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample})?:return bytes
-  val out=ByteArrayOutputStream();bitmap.compress(Bitmap.CompressFormat.JPEG,84,out);bitmap.recycle();return out.toByteArray()
+ private fun downscale(bytes:ByteArray,pageNumber:Int):ByteArray{
+  val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+  BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+  require(bounds.outWidth>0&&bounds.outHeight>0) {
+   "Page $pageNumber is not a supported image. Please choose a JPG, JPEG or PNG photo."
+  }
+  var sample=1
+  while(bounds.outWidth/sample>1800||bounds.outHeight/sample>1800)sample*=2
+  val bitmap=BitmapFactory.decodeByteArray(
+   bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample}
+  )?:error("Page $pageNumber could not be decoded. Please save it as JPG or PNG and try again.")
+  try{
+   val out=ByteArrayOutputStream()
+   var quality=82
+   bitmap.compress(Bitmap.CompressFormat.JPEG,quality,out)
+   while(out.size()>12*1024*1024&&quality>55){
+    out.reset()
+    quality-=10
+    bitmap.compress(Bitmap.CompressFormat.JPEG,quality,out)
+   }
+   require(out.size()<=12*1024*1024) {
+    "Page $pageNumber is too large to send safely. Crop it or choose a smaller image."
+   }
+   out.toByteArray()
+  }finally{bitmap.recycle()}
  }
 }
