@@ -22,6 +22,7 @@ data class GeneratedQuestion(val prompt:String,val choices:List<String>,val answ
 
 class ModelRouter(context:Context){
  private val prefs=context.getSharedPreferences("ai_settings",Context.MODE_PRIVATE)
+ var fallbackNotice:((String)->Unit)?=null
  fun strategy()=prefs.getString("strategy","Auto")?:"Auto"
  fun questionCount()=prefs.getInt("question_count",20).coerceIn(5,40)
  fun setQuestionCount(value:Int){prefs.edit().putInt("question_count",value.coerceIn(5,40)).apply()}
@@ -160,7 +161,7 @@ $text"""
   val candidates=router?.candidates(task,available).orEmpty()
   require(candidates.isNotEmpty()){"No compatible Gemini models found. Refresh the model list in Settings."}
   var lastError:Exception?=null
-  for(model in candidates.take(3)){
+  for((index,model) in candidates.take(3).withIndex()){
    try{
     val parts=JSONArray()
     if(image!=null)parts.put(JSONObject().put("inlineData",JSONObject().put("mimeType",mimeType?:"image/jpeg").put("data",android.util.Base64.encodeToString(image,android.util.Base64.NO_WRAP))))
@@ -180,7 +181,16 @@ $text"""
      router?.remember(task,model)
      return@runCatching output
     }
-   }catch(e:Exception){lastError=e;if(!isRetryable(e))throw e}
+   }catch(e:Exception){
+    lastError=e
+    val next=candidates.take(3).getOrNull(index+1)
+    if(!isRetryable(e))throw e
+    if(next!=null){
+     withContext(Dispatchers.Main){
+      router?.fallbackNotice?.invoke("Model $model failed. Switching to $next…")
+     }
+    }
+   }
   }
   throw lastError?:IllegalStateException("No compatible Gemini model is available.")
  }}
