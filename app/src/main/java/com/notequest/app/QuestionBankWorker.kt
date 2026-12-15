@@ -21,7 +21,7 @@ class QuestionBankWorker(context:Context,params:WorkerParameters):CoroutineWorke
   if(result.isFailure)return@withContext if(runAttemptCount<5)Result.retry() else Result.failure()
   val existing=dao.getQuestions(collectionId)
   val bank=result.getOrThrow().filter{q->existing.none{QuestionSelector.isSimilarQuestion(it.prompt,q.prompt)}}
-   .map{q->StudyQuestion(collectionId=collectionId,noteId=noteId,prompt=q.prompt,choicesJson=org.json.JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,concept=q.concept,difficulty=q.difficulty,type=q.type)}
+   .map{q->StudyQuestion(collectionId=collectionId,noteId=noteId,prompt=q.prompt,choicesJson=org.json.JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,difficulty=q.difficulty,type=q.type)}
   if(bank.isEmpty())return@withContext if(runAttemptCount<2)Result.retry() else Result.failure()
   dao.addQuestions(bank)
   Result.success()
