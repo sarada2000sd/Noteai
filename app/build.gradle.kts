@@ -14,6 +14,14 @@ android {
  }
  kotlinOptions { jvmTarget="17" }
  buildFeatures { compose=true }
+ buildTypes {
+  getByName("release") {
+   isMinifyEnabled=true
+   isShrinkResources=true
+   signingConfig=signingConfigs.getByName("debug")
+   proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"),"proguard-rules.pro")
+  }
+ }
  packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 dependencies {
