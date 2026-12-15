@@ -861,6 +861,7 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
  }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable private fun QuizRunScreen(
  questions:List<StudyQuestion>,
  answers:SnapshotStateMap<Long,String>,
