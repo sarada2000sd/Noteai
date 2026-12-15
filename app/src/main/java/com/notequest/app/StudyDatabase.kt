@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 data class StudyCollection(
  @PrimaryKey(autoGenerate=true) val id:Long=0,
  val name:String,
- @ColumnInfo(defaultValue="''")
+ @ColumnInfo(defaultValue="'multiple_choice,true_false,fill_blank,word_order'")
  val questionTypes:String="",
  val createdAt:Long=System.currentTimeMillis()
 )
