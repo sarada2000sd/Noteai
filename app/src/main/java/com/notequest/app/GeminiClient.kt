@@ -27,7 +27,7 @@ class ModelRouter(context:Context){
  fun setStrategy(value:String){prefs.edit().putString("strategy",value).apply()}
  fun setSelected(value:String){prefs.edit().putString("selected_model",value).apply()}
  fun saveModels(items:List<String>){prefs.edit().putString("models",items.joinToString("\n")).apply()}
- fun cachedModels():List<String>=prefs.getString("models","")?.lines()?.filter{it.isNotBlank()}?:emptyList()
+ fun cachedModels(): List<String> = prefs.getString("models","")?.lines()?.filter{it.isNotBlank()}?:emptyList()
  fun last(task:AiTask)=prefs.getString("last_${task.key}","")?:""
  fun remember(task:AiTask,model:String){prefs.edit().putString("last_${task.key}",model).putString("last_any",model).apply()}
  fun candidates(task:AiTask,available:List<String>):List<String>{
@@ -60,7 +60,7 @@ class GeminiClient(private val apiKey:String,private val router:ModelRouter?=nul
   require(apiKey.isNotBlank()){"Add your Gemini API key first."}
   val all=mutableListOf<String>();var token:String?=null;var pages=0
   do{
-   val url=buildString{"append(https://generativelanguage.googleapis.com/v1beta/models?pageSize=100)";if(token!=null)append("&pageToken=").append(java.net.URLEncoder.encode(token,"UTF-8"))}
+   val url=buildString { append("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"); if(token!=null) append("&pageToken=").append(java.net.URLEncoder.encode(token,"UTF-8")) }
    val req=Request.Builder().url(url).header("x-goog-api-key",apiKey).get().build()
    val response=http.newCall(req).execute()
    val body=response.body?.string().orEmpty()
