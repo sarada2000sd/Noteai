@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 enum class AiTask(val key:String){IMAGE_READING("image_reading"),NOTE_ANALYSIS("note_analysis"),QUESTION_GENERATION("question_generation"),EXPLANATION("explanation")}
 
 data class NoteAnalysis(val title:String,val fullNote:String,val summary:String,val analysisCompleted:Boolean=true)
-data class GeneratedQuestion(val prompt:String,val choices:List<String>,val answer:String,val explanation:String,val concept:String,val difficulty:String,val type:String)
+data class GeneratedQuestion(val prompt:String,val choices:List<String>,val answer:String,val explanation:String,val sourceEvidence:String,val concept:String,val difficulty:String,val type:String)
 
 class ModelRouter(context:Context){
  private val prefs=context.getSharedPreferences("ai_settings",Context.MODE_PRIVATE)
@@ -105,13 +105,14 @@ $raw"""
 
  suspend fun generateQuestions(collectionId:Long,noteId:Long,text:String,count:Int=30):Result<List<GeneratedQuestion>> = withContext(Dispatchers.IO){runCatching{
   val prompt="""Create up to $count high-quality study questions using ONLY the source text below.
-Return valid JSON only with {"questions":[{"question":"...","type":"multiple_choice","choices":["...","...","...","..."],"answer":"exact correct choice","explanation":"clear brief explanation grounded in source","concept":"internal concept tag","difficulty":"easy|medium|hard"}]}.
+Return valid JSON only with {"questions":[{"question":"...","type":"multiple_choice","choices":["...","...","...","..."],"answer":"exact correct choice","explanation":"clear brief explanation grounded in source","sourceEvidence":"short exact phrase or sentence from the source that supports the answer","concept":"internal concept tag","difficulty":"easy|medium|hard"}]}.
 Requirements:
 - Mix important details, definitions, applications, comparisons, cause/effect and technical understanding.
 - Cover different concepts across the entire source. Avoid near-duplicates and paraphrased repeats.
 - Use question types multiple_choice, true_false, fill_blank, and word_order where suitable.
 - multiple_choice and fill_blank have four plausible choices; true_false has choices ["True","False"]; word_order has the sentence's individual words in a shuffled choices array and answer as the correctly ordered full sentence.
 - Exactly one correct answer for choice-based types. Do not invent facts beyond the source.
+- Every question must include a short exact sourceEvidence quote that proves the correct answer.
 - Do not use uncertain passages marked [Unclear] or [Needs verification].
 - Questions and answers must match the source language, unless the source is mostly English technical terms.
 SOURCE:
@@ -139,7 +140,12 @@ $text"""
    }
    if(!valid)continue
    if(accepted.any{QuestionSelector.isSimilarQuestion(it.prompt,q)})continue
-   accepted.add(GeneratedQuestion(q,choices,ans,o.optString("explanation").ifBlank{"Review the related saved note."},o.optString("concept","general").ifBlank{"general"},o.optString("difficulty","medium").lowercase(),type))
+   val evidence=o.optString("sourceEvidence").trim()
+   if(evidence.isBlank())continue
+   val normalizedEvidence=QuestionSelector.normalize(evidence)
+   val normalizedSource=QuestionSelector.normalize(text)
+   if(normalizedEvidence.length>=16&&!normalizedSource.contains(normalizedEvidence))continue
+   accepted.add(GeneratedQuestion(q,choices,ans,o.optString("explanation").ifBlank{"Review the related saved note."},evidence,o.optString("concept","general").ifBlank{"general"},o.optString("difficulty","medium").lowercase(),type))
   }
   accepted
  }}
