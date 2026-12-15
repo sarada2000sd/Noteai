@@ -72,7 +72,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
     val source=notes
      .sortedBy{it.createdAt}
-     .joinToString("\\n\\n--- Saved note: "){it.fullText}
+     .joinToString("\n\n--- Saved note: "){it.fullText}
      .take(65000)
     val latestNote=notes.maxByOrNull{it.createdAt}!!
     val generationCount=(missing+5).coerceIn(8,30)
