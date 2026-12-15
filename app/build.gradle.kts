@@ -12,7 +12,7 @@ android {
  packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 dependencies {
- val bom=platform("androidx.compose:compose-bom:2025.02.01")
+ val bom=platform("androidx.compose:compose-bom:2025.02.00")
  implementation(bom)
  implementation("androidx.core:core-ktx:1.15.0")
  implementation("androidx.activity:activity-compose:1.10.1")
