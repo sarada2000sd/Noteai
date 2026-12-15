@@ -1,0 +1,6 @@
+-keepattributes Signature,*Annotation*
+-keep class com.notequest.app.StudyCollection { *; }
+-keep class com.notequest.app.StudyNote { *; }
+-keep class com.notequest.app.StudyQuestion { *; }
+-keep class com.notequest.app.QuizSession { *; }
+-keep class com.notequest.app.QuestionBankWorker { *; }
