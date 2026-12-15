@@ -217,7 +217,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
         difficulty=q.difficulty,type=q.type)
       }.filter{candidate->existing.none{QuestionSelector.isSimilarQuestion(candidate.prompt,it.prompt)}}
       if(bank.isNotEmpty()){dao.addQuestions(bank);addedQuestions=bank.size}
-      if(bank.isEmpty())QuestionBankWorker.schedule(activity,collection.id,noteId)
+      QuestionBankWorker.schedule(activity,collection.id,noteId)
      }else{
       QuestionBankWorker.schedule(activity,collection.id,noteId)
      }
@@ -385,7 +385,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
          val bank=generated.getOrThrow().map{q->StudyQuestion(collectionId=updated.collectionId,noteId=updated.id,prompt=q.prompt,choicesJson=JSONArray(q.choices).toString(),correctAnswer=q.answer,explanation=q.explanation,sourceEvidence=q.sourceEvidence,concept=q.concept,difficulty=q.difficulty,type=q.type)}
           .filter{candidate->existing.none{QuestionSelector.isSimilarQuestion(candidate.prompt,it.prompt)}}
          if(bank.isNotEmpty())dao.addQuestions(bank)
-         else QuestionBankWorker.schedule(activity,updated.collectionId,updated.id)
+         QuestionBankWorker.schedule(activity,updated.collectionId,updated.id)
         }else QuestionBankWorker.schedule(activity,updated.collectionId,updated.id)
         toast="AI notes refreshed successfully."
        }else toast="Analysis failed: "+(analysis.exceptionOrNull()?.message?:"Unknown error")
