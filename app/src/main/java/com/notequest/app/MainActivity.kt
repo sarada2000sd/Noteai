@@ -281,7 +281,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val exportLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
   if(uri!=null)scope.launch{
    runCatching{
-    val data=mapOf("schemaVersion" to 1,"collections" to dao.exportCollections(),"notes" to dao.exportNotes(),"questions" to dao.exportQuestions(),"sessions" to dao.exportSessions())
+    val data=mapOf("schemaVersion" to 2,"collections" to dao.exportCollections(),"notes" to dao.exportNotes(),"questions" to dao.exportQuestions(),"sessions" to dao.exportSessions(),"dailyQuizPacks" to dao.exportDailyQuizPacks())
     val json=Gson().toJson(data)
     withContext(Dispatchers.IO){activity.contentResolver.openOutputStream(uri)?.use{it.write(json.toByteArray())}?:error("Cannot create backup file.")}
    }.onSuccess{toast="Backup exported successfully."}.onFailure{toast="Backup failed: " + it.message}
@@ -296,16 +296,19 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     val tn=object:TypeToken<List<StudyNote>>(){}.type
     val tq=object:TypeToken<List<StudyQuestion>>(){}.type
     val ts=object:TypeToken<List<QuizSession>>(){}.type
+    val td=object:TypeToken<List<DailyQuizPack>>(){}.type
     val cs=Gson().fromJson<List<StudyCollection>>(root.getAsJsonArray("collections"),tc)?:emptyList()
     val ns=Gson().fromJson<List<StudyNote>>(root.getAsJsonArray("notes"),tn)?:emptyList()
     val qs=Gson().fromJson<List<StudyQuestion>>(root.getAsJsonArray("questions"),tq)?:emptyList()
     val ss=Gson().fromJson<List<QuizSession>>(root.getAsJsonArray("sessions"),ts)?:emptyList()
+    val ds=root.getAsJsonArray("dailyQuizPacks")?.let{Gson().fromJson<List<DailyQuizPack>>(it,td)}?:emptyList()
     db.withTransaction{
-     dao.clearSessions();dao.clearQuestions();dao.clearNotes();dao.clearCollections()
+     dao.clearSessions();dao.clearDailyQuizPacks();dao.clearQuestions();dao.clearNotes();dao.clearCollections()
      if(cs.isNotEmpty())dao.restoreCollections(cs)
      if(ns.isNotEmpty())dao.restoreNotes(ns)
      if(qs.isNotEmpty())dao.restoreQuestions(qs)
      if(ss.isNotEmpty())dao.restoreSessions(ss)
+     if(ds.isNotEmpty())dao.restoreDailyQuizPacks(ds)
     }
    }.onSuccess{toast="Backup restored successfully."}.onFailure{toast="Restore failed: " + it.message}
   }
@@ -544,10 +547,11 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       }
      },{scope.launch{vault.save(key);apiStatus="API key saved securely on this device."}},questionCount,{questionCount=it;router.setQuestionCount(it)},{exportLauncher.launch("NoteQuest-backup.json")},{importLauncher.launch(arrayOf("application/json"))},{scope.launch{
        WorkManager.getInstance(activity).cancelAllWorkByTag(QuestionBankWorker.WORK_TAG)
+       WorkManager.getInstance(activity).cancelAllWorkByTag(DailyQuizPackWorker.WORK_TAG)
        cleanupCameraPhotos(photoQueue)
        pendingCaptureUri?.let{cameraTempFiles.remove(it.toString())?.delete()}
        pendingCaptureUri=null;photoQueue=emptyList();showPhotoQueue=false
-       db.withTransaction{dao.clearSessions();dao.clearQuestions();dao.clearNotes();dao.clearCollections()}
+       db.withTransaction{dao.clearSessions();dao.clearDailyQuizPacks();dao.clearQuestions();dao.clearNotes();dao.clearCollections()}
        selectedCollectionId=0L;selectedNoteId=0L;activeSession=null;activeSessionId=0L;activeQuestions=emptyList();answers.clear()
        resultSessionId=0L;selectedReviewSessionId=0L;resultSession=null;resultQuestions=emptyList();resultAnswers=emptyMap();questionIndex=0
        page="Home";processStage="Preparing";processMessage="";processProgress=0f
@@ -583,17 +587,27 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  editingQuestionTypes?.let{target->
   QuestionTypesDialog(
    collection=target,
-   onDismiss={editingQuestionTypes=null},
+   onDismiss={editingQuestionTypes=null;openPhotoAfterTypes=false},
    onSave={types->
     scope.launch{
+     val changed=target.questionTypes!=types.joinToString(",")
      val saved=target.copy(questionTypes=types.joinToString(","))
      dao.updateCollection(saved)
      editingQuestionTypes=null
-     dao.getNotes(saved.id).filter{it.analysisComplete}.forEach{note->
-      QuestionBankWorker.schedule(activity,saved.id,note.id)
+     if(changed){
+      val completedToday=dao.getCompletedToday(saved.id,currentDay)
+      val openToday=dao.getOpenSessionForDay(saved.id,currentDay)
+      if(completedToday==null&&openToday==null){
+       dao.deleteDailyQuizPack(saved.id,currentDay)
+       WorkManager.getInstance(activity).cancelUniqueWork("daily-quiz-pack-${saved.id}-${currentDay}")
+      }
      }
      questionCounts=questionCounts+(saved.id to dao.getQuestions(saved.id).count{it.type in types})
-     toast="Question types saved. New enabled types will be added to the question bank."
+     if(openPhotoAfterTypes){
+      openPhotoAfterTypes=false
+      showPhotoQueue=true
+     }
+     toast="Question types saved."
     }
    }
   )
@@ -885,7 +899,7 @@ private val QUESTION_TYPE_OPTIONS=listOf(
     TextButton(onClick=onEditQuestionTypes){Icon(Icons.Default.Edit,null,tint=Yellow);Text(" Edit",color=Yellow)}
    }
   }
-  Button(onClick=onAdd,enabled=!processing&&!photoSessionUsedToday&&collection!=null&&collection.questionTypes.isNotBlank(),
+  Button(onClick=onAdd,enabled=!processing&&!photoSessionUsedToday&&collection!=null,
    modifier=Modifier.fillMaxWidth().height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(15.dp)){
    Icon(Icons.Default.AddPhotoAlternate,null)
    Text(if(photoSessionUsedToday)"  Photo session used today" else "  Add notebook photos")
@@ -1515,6 +1529,11 @@ private fun readAnswers(json:String):Map<Long,String>{
     Icon(Icons.Default.DeleteForever,null);Text("  Clear all study data")
    }
    Text("Your Gemini API key and model preferences will be kept.",fontSize=10.sp,color=Muted)
+  }
+  Column(Modifier.fillMaxWidth().padding(top=10.dp,bottom=24.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(3.dp)){
+   Text("DEVELOPED BY",fontSize=9.sp,fontWeight=FontWeight.Bold,letterSpacing=1.4.sp,color=Muted)
+   Text("Sarada Nawarathna  ·  ChatGPT",fontSize=12.sp,fontWeight=FontWeight.SemiBold,color=White)
+   Text("NoteQuest",fontSize=10.sp,color=Muted)
   }
  }
  if(showClearDialog){
