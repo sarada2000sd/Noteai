@@ -32,7 +32,8 @@ object QuestionSelector {
   val unseen=if(q.timesShown==0)3.6 else 1.0/(q.timesShown+0.8)
   val weakness=(1.0-accuracy)*2.7
   val due=if(q.nextDueAt==0L||q.nextDueAt<=now)2.0 else 0.15
-  val recency=if(q.lastShownAt==0L)1.0 else max(0.25,1.0-((now-q.lastShownAt).coerceAtLeast(0)/86_400_000.0).let{if(it<1.0)0.68 else if(it<2.0)0.82 else 1.0})
+  val ageDays=(now-q.lastShownAt).coerceAtLeast(0)/86_400_000.0
+  val recency=if(q.lastShownAt==0L)1.0 else when{ageDays<1.0->0.55;ageDays<2.0->0.75;ageDays<3.0->0.9;else->1.0}
   val difficulty=when(q.difficulty.lowercase()){"hard"->1.18;"easy"->0.96;else->1.0}
   return max(0.1,(1.0+unseen+weakness+due+coverage*2.4)*recency*difficulty)
  }
