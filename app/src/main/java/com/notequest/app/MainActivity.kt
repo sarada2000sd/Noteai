@@ -361,7 +361,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       if(selectedNote?.collectionId==c.id)selectedNote=null
       toast="Collection deleted."
      }})
-     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,{showPhotoQueue=true},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}},{startPhotoProcessing(photoQueue.toList())})
+     "Collection"->CollectionScreen(selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,photoQueue.size,{showPhotoQueue=true},{note->selectedNote=note;page="NoteDetail"},{scope.launch{if(selectedCollection!=null)startQuiz(selectedCollection)}},{startPhotoProcessing(photoQueue.toList())})
      "Summary"->SummaryScreen(collections,allNotes,{note->selectedNote=note;page="NoteDetail"})
      "NoteDetail"->NoteDetailScreen(selectedNote,{page="Summary"},{note->
       scope.launch{
@@ -567,7 +567,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  }
 }
 
-@Composable private fun CollectionScreen(collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onQuiz:()->Unit,onRetry:()->Unit){
+@Composable private fun CollectionScreen(collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,selectedPhotoCount:Int,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onQuiz:()->Unit,onRetry:()->Unit){
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp)){
   ScreenTitle(collection?.name?:"Collection","Your notes, full study material and question bank.")
   Button(onClick=onAdd,enabled=!processing,modifier=Modifier.fillMaxWidth().height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(15.dp)){Icon(Icons.Default.AddPhotoAlternate,null);Text("  Add notebook photos")}
@@ -580,19 +580,9 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    Card(Modifier.fillMaxWidth().padding(top=12.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){
     Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
      Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Default.ErrorOutline,null,tint=Red);Text("  Photo processing failed",color=Red,fontWeight=FontWeight.Bold)}
-     Text(message.ifBlank{"An unknown error occurred."},color=White,fontSize=12.sp,lineHeight=18.sp)
-     Text("Check your Gemini API key, selected model, internet connection and available quota. Then select the photos again.",color=Muted,fontSize=11.sp)
-     OutlinedButton(onClick=onAdd,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.outlinedButtonColors(contentColor=Yellow),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Refresh,null);Text("  Select photos again")}
-    }
-   }
-  }
-  if(!processing&&stage=="Could not complete"){
-   Card(Modifier.fillMaxWidth().padding(top=12.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){
-    Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-     Row(verticalAlignment=Alignment.CenterVertically){Icon(Icons.Default.ErrorOutline,null,tint=Red);Text("  Photo processing failed",color=Red,fontWeight=FontWeight.Bold)}
      Text(message.ifBlank{"An unexpected error occurred."},color=White,fontSize=12.sp,lineHeight=18.sp)
-     if(photoQueue.isNotEmpty()){
-      Text("${photoQueue.size} selected photos are kept temporarily for retry.",fontSize=11.sp,color=Muted)
+     if(selectedPhotoCount>0){
+      Text("$selectedPhotoCount selected photos are kept temporarily for retry.",fontSize=11.sp,color=Muted)
       Button(onClick=onRetry,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Refresh,null);Text("  Retry processing")}
       TextButton(onClick=onAdd){Text("Change selected photos",color=Yellow)}
      }
