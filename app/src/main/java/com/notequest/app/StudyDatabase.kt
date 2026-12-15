@@ -71,7 +71,7 @@ interface StudyDao {
  @Query("UPDATE questions SET timesCorrect=timesCorrect+:correct,nextDueAt=:due WHERE id=:id") suspend fun recordAnswer(id:Long,correct:Int,due:Long)
  @Insert suspend fun addSession(session:QuizSession):Long
  @Query("SELECT * FROM quiz_sessions WHERE id=:id LIMIT 1") suspend fun getSession(id:Long):QuizSession?
- @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND dayKey=:dayKey AND submittedAt=0 ORDER BY startedAt DESC LIMIT 1") suspend fun getOpenSession(collectionId:Long,dayKey:String):QuizSession?
+ @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND submittedAt=0 ORDER BY startedAt DESC LIMIT 1") suspend fun getLatestOpenSession(collectionId:Long):QuizSession?
  @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND dayKey=:dayKey AND submittedAt>0 LIMIT 1") suspend fun getCompletedToday(collectionId:Long,dayKey:String):QuizSession?
  @Query("UPDATE quiz_sessions SET answersJson=:answers WHERE id=:id") suspend fun saveAnswers(id:Long,answers:String)
  @Query("UPDATE quiz_sessions SET submittedAt=:submittedAt,score=:score,total=:total,durationSeconds=:duration WHERE id=:id") suspend fun submitSession(id:Long,submittedAt:Long,score:Int,total:Int,duration:Long)
