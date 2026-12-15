@@ -148,6 +148,11 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val selectedNote=allNotes.firstOrNull{it.id==selectedNoteId}
  val allQuestions by dao.observeAllQuestions().collectAsState(initial=emptyList())
  val todayDailyPacks by remember(currentDay){dao.observeDailyQuizPacks(currentDay)}.collectAsState(initial=emptyList())
+ val resultSessionForUi=completed.firstOrNull{it.id==resultSessionId}?:resultSession
+ val resultQuestionsForUi=resultSessionForUi?.let{session->
+  readLongArray(session.questionIdsJson).mapNotNull{id->allQuestions.firstOrNull{it.id==id}}
+ }?:resultQuestions
+ val resultAnswersForUi=resultSessionForUi?.let{readAnswers(it.answersJson)}?:resultAnswers
  var questionCounts by remember{mutableStateOf<Map<Long,Int>>(emptyMap())}
  val photoSessionUsedToday=notes.any{note->
   note.analysisComplete&&Instant.ofEpochMilli(note.createdAt).atZone(ZoneId.of("Asia/Colombo")).toLocalDate().toString()==currentDay
@@ -348,6 +353,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     page="Quiz"
    }
    "Results"->page="Quiz"
+   "QuizReview"->page="Progress"
    else->page="Home"
   }
  }
@@ -529,7 +535,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       questionIndex=newIndex
       scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),newIndex)}}
      },{scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),questionIndex)}}},{scope.launch{submitQuiz()}})
-     "Results"->ResultsScreen(resultSession,resultQuestions,resultAnswers,{page="Progress"})
+     "Results"->ResultsScreen(resultSessionForUi,resultQuestionsForUi,resultAnswersForUi,{page="Progress"})
      "Progress"->ProgressScreen(completed,collections,noteCount,questionCountTotal,{session->selectedReviewSessionId=session.id;page="QuizReview"})
      "QuizReview"->QuizReviewScreen(
       completed.firstOrNull{it.id==selectedReviewSessionId},
