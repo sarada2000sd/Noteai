@@ -792,7 +792,7 @@ private val QUESTION_TYPE_OPTIONS=listOf(
      }
      LinearProgressIndicator(progress={progress.coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth(),color=Green,trackColor=Panel2)
     }
-    candidateCount>0->Text("$candidateCount chat(s) ready for a daily pack. Each chat is prepared only once per day.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
+    candidateCount>0->Text("$candidateCount chat(s) have new or unfinished daily packs. Adding a new note unlocks a fresh set for that chat.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
     totalEligible>0->Text("All $totalEligible eligible chat pack(s) are ready for today. New chats with completed notes can be added later.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
     else->Text("Add a completed note to a chat to enable today's quiz pack.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
    }
