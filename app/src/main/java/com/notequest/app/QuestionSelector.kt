@@ -5,6 +5,30 @@ import kotlin.math.max
 import kotlin.random.Random
 
 object QuestionSelector {
+ fun typeTargets(requested:Int,enabledTypes:Set<String>):Map<String,Int>{
+  if(requested<=0||enabledTypes.isEmpty())return emptyMap()
+  val types=enabledTypes.sorted()
+  val base=requested/types.size
+  val remainder=requested%types.size
+  return types.mapIndexed{index,type->type to (base+if(index<remainder)1 else 0)}.toMap()
+ }
+
+ fun batchTargets(deficits:Map<String,Int>,maxBatch:Int):Map<String,Int>{
+  if(maxBatch<=0)return emptyMap()
+  val limits=deficits.filterValues{it>0}.toSortedMap()
+  if(limits.isEmpty())return emptyMap()
+  val allocated=linkedMapOf<String,Int>()
+  repeat(maxBatch){
+   val next=limits.keys
+    .filter{(allocated[it]?:0)<(limits[it]?:0)}
+    .minByOrNull{type->
+     (allocated[type]?:0).toDouble()/(limits[type]?:1).toDouble()
+    }?:return@repeat
+   allocated[next]=(allocated[next]?:0)+1
+  }
+  return allocated.filterValues{it>0}
+ }
+
  fun makePack(
   bank:List<StudyQuestion>,
   requested:Int,
@@ -13,11 +37,9 @@ object QuestionSelector {
  ):List<StudyQuestion>{
   if(bank.isEmpty()||requested<=0||enabledTypes.isEmpty())return emptyList()
 
-  // Exact duplicates are removed, but near-duplicates are only deprioritized.
-  // This prevents the pack from silently shrinking below the requested count
-  // when the bank contains enough distinct questions.
-  val candidates=bank
-   .asSequence()
+  // Ignore exact prompt duplicates. Near-duplicates remain eligible but are
+  // heavily down-weighted, so a small bank can still fill a requested pack.
+  val candidates=bank.asSequence()
    .filter{it.type in enabledTypes}
    .distinctBy{normalize(it.prompt)}
    .toList()
@@ -25,34 +47,48 @@ object QuestionSelector {
 
   val chosen=mutableListOf<StudyQuestion>()
   val remaining=candidates.toMutableList()
-  val typeCapacities=candidates.groupingBy{it.type}.eachCount()
-  val selectedByType=mutableMapOf<String,Int>()
+  val target=typeTargets(requested,enabledTypes)
 
+  // First meet the requested format mix. If a type has too few questions,
+  // the remaining slots are filled from other enabled formats below.
+  for((type,quota) in target){
+   repeat(quota){
+    val pool=remaining.filter{it.type==type}
+    if(pool.isEmpty())return@repeat
+    chosen+=pickWeighted(pool,chosen,candidates,now)
+    remaining.remove(chosen.last())
+   }
+  }
+
+  // Reallocate unavailable format slots instead of returning a short quiz
+  // while other enabled formats still have unused questions.
   while(chosen.size<requested&&remaining.isNotEmpty()){
-   val availableByType=remaining.groupBy{it.type}
-   val chosenType=availableByType.keys.minByOrNull{type->
-    val capacity=typeCapacities[type]?:1
-    (selectedByType[type]?:0).toDouble()/capacity.toDouble()
-   }?:break
-
-   val pool=availableByType[chosenType].orEmpty()
-   val weighted=pool.map{question->
-    val nearDuplicate=chosen.any{isSimilarQuestion(question.prompt,it.prompt)}
-    val diversityPenalty=if(nearDuplicate)0.22 else 1.0
-    question to (weight(question,candidates,now)*diversityPenalty)
-   }
-   val sum=weighted.sumOf{it.second}
-   var needle=Random.nextDouble()*sum
-   var selected=weighted.last().first
-   for((question,weight) in weighted){
-    needle-=weight
-    if(needle<=0){selected=question;break}
-   }
+   val selected=pickWeighted(remaining,chosen,candidates,now)
    chosen+=selected
    remaining.remove(selected)
-   selectedByType[chosenType]=(selectedByType[chosenType]?:0)+1
   }
   return chosen
+ }
+
+ private fun pickWeighted(
+  pool:List<StudyQuestion>,
+  chosen:List<StudyQuestion>,
+  bank:List<StudyQuestion>,
+  now:Long
+ ):StudyQuestion{
+  val weighted=pool.map{question->
+   val nearDuplicate=chosen.any{isSimilarQuestion(question.prompt,it.prompt)}
+   val diversityPenalty=if(nearDuplicate)0.22 else 1.0
+   question to (weight(question,bank,now)*diversityPenalty)
+  }
+  val total=weighted.sumOf{it.second}
+  if(total<=0.0)return pool.first()
+  var needle=Random.nextDouble()*total
+  for((question,score) in weighted){
+   needle-=score
+   if(needle<=0)return question
+  }
+  return weighted.last().first
  }
 
  private fun weight(q:StudyQuestion,bank:List<StudyQuestion>,now:Long):Double{
