@@ -10,7 +10,19 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+
+fun noteSetFingerprint(notes:List<StudyNote>):String{
+ val source=notes
+  .filter{it.analysisComplete&&it.fullText.isNotBlank()}
+  .sortedBy{it.id}
+  .joinToString("\u001e"){note->
+   "${note.id}\u001f${note.createdAt}\u001f${note.fullText}"
+  }
+ val bytes=MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8))
+ return bytes.joinToString(""){"%02x".format(it)}
+}
 
 class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
  override suspend fun doWork():Result=withContext(Dispatchers.IO){
@@ -36,13 +48,13 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     questionIdsJson=ids,
     actualCount=actual,
     startedAt=if(pack.startedAt==0L)System.currentTimeMillis() else pack.startedAt,
-    completedAt=if(status=="READY"||status=="FAILED")System.currentTimeMillis() else 0L
+    completedAt=if(status=="READY"||status=="FAILED"||status=="STALE")System.currentTimeMillis() else 0L
    )
    dao.putDailyQuizPack(pack)
   }
 
   try{
-   update("WORKING",5,"Checking saved notes and question bank…")
+   update("WORKING",4,"Reading all saved notes in this chat…")
    val collection=dao.getCollection(collectionId)
     ?:run{update("FAILED",0,"This collection no longer exists.");return@withContext Result.failure()}
    val enabledTypes=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
@@ -50,39 +62,58 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     update("FAILED",0,"Enable at least one question type in this collection.")
     return@withContext Result.failure()
    }
-   val notes=dao.getNotes(collectionId).filter{it.analysisComplete&&it.fullText.isNotBlank()}
+
+   val notes=dao.getNotes(collectionId)
+    .filter{it.analysisComplete&&it.fullText.isNotBlank()}
+    .sortedBy{it.createdAt}
    if(notes.isEmpty()){
     update("FAILED",0,"No completed study notes are available yet.")
     return@withContext Result.failure()
    }
 
+   val fingerprint=noteSetFingerprint(notes)
+   if(pack.sourceFingerprint.isNotBlank()&&pack.sourceFingerprint!=fingerprint){
+    update("STALE",0,"New notes were added. Tap Today Quiz Pack again to rebuild from all notes.")
+    return@withContext Result.failure()
+   }
+   if(pack.sourceFingerprint.isBlank()){
+    pack=pack.copy(sourceFingerprint=fingerprint)
+    dao.putDailyQuizPack(pack)
+   }
+
    val requested=pack.requestedCount.coerceIn(5,40)
-   var allQuestions=dao.getQuestions(collectionId)
-   var allowed=allQuestions
-    .filter{it.type in enabledTypes}
+   val allQuestions=dao.getQuestions(collectionId)
+   var revisionQuestions=allQuestions
+    .filter{it.packDayKey==dayKey&&it.packRevision==pack.revision&&it.type in enabledTypes}
     .distinctBy{QuestionSelector.normalize(it.prompt)}
    val targets=QuestionSelector.typeTargets(requested,enabledTypes)
 
    fun typeDeficits():Map<String,Int>{
-    val counts=allowed.groupingBy{it.type}.eachCount()
+    val counts=revisionQuestions.groupingBy{it.type}.eachCount()
     return targets.mapValues{(type,target)->(target-(counts[type]?:0)).coerceAtLeast(0)}
      .filterValues{it>0}
    }
-   var selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
 
+   var selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes)
    if(selected.size<requested||typeDeficits().isNotEmpty()){
-    update("WORKING",25,"Building today's pack in verified batches…",actual=selected.size)
+    update("WORKING",15,"Preparing a brand-new question set from all saved notes…",actual=selected.size)
     val apiKey=LocalVault(applicationContext).read()
     if(apiKey.isBlank()){
-     val missing=typeDeficits()
-     val details=if(missing.isEmpty())"" else " Missing type quotas: "+missing.entries.joinToString{it.key+" "+it.value}
-     update("FAILED",0,"The question bank has ${selected.size}/$requested questions.$details Add a Gemini API key to generate the missing questions.",actual=selected.size)
+     update("FAILED",0,"Add your Gemini API key in Settings to generate today's fresh questions.",actual=selected.size)
      return@withContext Result.failure()
     }
 
+    val noteIds=notes.map{it.id}.toSet()
+    val combinedSource=notes.joinToString("\n\n") { note->
+     "[SOURCE_NOTE_ID: ${note.id} | NOTE_TITLE: ${note.title}]\n${note.fullText}"
+    }
+    val excludedPrompts=allQuestions
+     .sortedByDescending{it.createdAt}
+     .map{it.prompt}
+     .distinct()
     val client=GeminiClient(apiKey,ModelRouter(applicationContext))
     val batchSize=6
-    val maxAttempts=((requested+batchSize-1)/batchSize*3+2).coerceIn(8,18)
+    val maxAttempts=((requested+batchSize-1)/batchSize*4+4).coerceIn(12,24)
     var attempts=0
     var consecutiveNoProgress=0
     var lastGenerationError=""
@@ -91,25 +122,23 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      val deficits=typeDeficits()
      val batchTypes=QuestionSelector.batchTargets(deficits,batchSize)
      if(batchTypes.isEmpty())break
-
-     val noteOrder=notes.sortedBy{note->allowed.count{it.noteId==note.id}}
-     val note=noteOrder[attempts%noteOrder.size]
-     val progress=30+((attempts.toFloat()/maxAttempts)*45f).toInt()
      val requestedThisBatch=batchTypes.values.sum()
+     val progress=22+((attempts.toFloat()/maxAttempts)*58f).toInt()
      update(
       "WORKING",progress,
-      "Generating batch ${attempts+1} · $requestedThisBatch question(s) from ${note.title}…",
+      "Generating fresh batch ${attempts+1} · ${selected.size}/$requested questions ready…",
       actual=selected.size
      )
 
      val generated=client.generateQuestions(
       collectionId=collectionId,
-      noteId=note.id,
-      text=note.fullText,
+      noteId=notes.last().id,
+      text=combinedSource,
       count=requestedThisBatch,
       enabledTypes=batchTypes.keys,
-      excludedPrompts=allQuestions.map{it.prompt},
-      requestedTypeCounts=batchTypes
+      excludedPrompts=excludedPrompts,
+      requestedTypeCounts=batchTypes,
+      validSourceNoteIds=noteIds
      )
 
      if(generated.isFailure){
@@ -117,14 +146,15 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
       consecutiveNoProgress++
      }else{
       val additions=generated.getOrThrow()
-       .filter{it.type in batchTypes.keys}
+       .filter{it.type in batchTypes.keys&&it.sourceNoteId in noteIds}
        .filter{candidate->
-        allQuestions.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}
+        allQuestions.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}&&
+         revisionQuestions.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}
        }
        .map{q->
         StudyQuestion(
          collectionId=collectionId,
-         noteId=note.id,
+         noteId=q.sourceNoteId,
          prompt=q.prompt,
          choicesJson=JSONArray(q.choices).toString(),
          correctAnswer=q.answer,
@@ -132,57 +162,65 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
          sourceEvidence=q.sourceEvidence,
          concept=q.concept,
          difficulty=q.difficulty,
-         type=q.type
+         type=q.type,
+         packDayKey=dayKey,
+         packRevision=pack.revision
         )
        }
+
       if(additions.isNotEmpty()){
        dao.addQuestions(additions)
-       allQuestions=dao.getQuestions(collectionId)
-       allowed=allQuestions
-        .filter{it.type in enabledTypes}
+       revisionQuestions=(revisionQuestions+additions)
         .distinctBy{QuestionSelector.normalize(it.prompt)}
-       selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
+       selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes)
        consecutiveNoProgress=0
       }else{
        consecutiveNoProgress++
       }
      }
      attempts++
-     if(consecutiveNoProgress>=4)break
+     if(consecutiveNoProgress>=5)break
     }
 
     val finalDeficits=typeDeficits()
     if(selected.size<requested||finalDeficits.isNotEmpty()){
      val formatDetails=targets.entries.joinToString(", "){(type,target)->
-      val have=allowed.count{it.type==type}
+      val have=revisionQuestions.count{it.type==type}
       "$type $have/$target"
      }
-     val detail=if(lastGenerationError.isNotBlank()&&selected.size==0){
+     val detail=if(lastGenerationError.isNotBlank()&&selected.isEmpty()){
       "Gemini could not generate valid questions: $lastGenerationError"
      }else{
-      "Generated ${selected.size}/$requested valid questions. Format coverage: $formatDetails."
+      "Generated ${selected.size}/$requested fresh questions. Format coverage: $formatDetails."
      }
      update(
       "FAILED",0,
-      "$detail The app stopped after $attempts batches to avoid repeating the same failed request. Add more source notes or adjust enabled question types, then tap Retry.",
+      "$detail Add more note content or adjust the enabled question types, then retry. Previous daily questions were not reused.",
       actual=selected.size
      )
      return@withContext Result.failure()
     }
-    update("WORKING",88,"Checking the final question count and format balance…",actual=selected.size)
+    update("WORKING",90,"Checking the new pack and its source notes…",actual=selected.size)
    }
 
-   selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
+   selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes)
    if(selected.size!=requested){
     update(
      "FAILED",0,
-     "Final pack validation failed: ${selected.size}/$requested unique questions are available. No incomplete pack was marked ready.",
+     "Final pack validation failed: ${selected.size}/$requested fresh questions are available. No incomplete pack was marked ready.",
      actual=selected.size
     )
     return@withContext Result.failure()
    }
+
+   val latestNotes=dao.getNotes(collectionId).filter{it.analysisComplete&&it.fullText.isNotBlank()}
+   if(noteSetFingerprint(latestNotes)!=fingerprint){
+    update("STALE",0,"Notes changed during generation. Tap Today Quiz Pack again to build from the latest notes.")
+    return@withContext Result.failure()
+   }
+
    val ids=JSONArray(selected.map{it.id}).toString()
-   update("READY",100,"Today's quiz pack is ready.",ids,selected.size)
+   update("READY",100,"Today's fresh quiz pack is ready from all ${notes.size} saved notes.",ids,selected.size)
    Result.success()
   }catch(cancelled:kotlinx.coroutines.CancellationException){
    throw cancelled
