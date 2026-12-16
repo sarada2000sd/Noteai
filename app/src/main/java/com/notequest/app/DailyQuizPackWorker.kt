@@ -83,8 +83,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
    val requested=pack.requestedCount.coerceIn(5,40)
    val allQuestions=dao.getQuestions(collectionId)
-   var revisionQuestions=allQuestions
-    .filter{it.packDayKey==dayKey&&it.packRevision==pack.revision&&it.type in enabledTypes}
+   var revisionQuestions=QuestionSelector.freshPackQuestions(allQuestions,dayKey,pack.revision,enabledTypes)
     .distinctBy{QuestionSelector.normalize(it.prompt)}
    val targets=QuestionSelector.typeTargets(requested,enabledTypes)
 
