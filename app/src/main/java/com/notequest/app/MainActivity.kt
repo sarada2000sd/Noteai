@@ -301,11 +301,20 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    var scheduled=0
    val freshCollections=dao.getCollections()
    for(collection in freshCollections){
-    val hasReadyNote=dao.getNotes(collection.id).any{it.analysisComplete&&it.fullText.isNotBlank()}
+    val sourceNotes=dao.getNotes(collection.id).filter{it.analysisComplete&&it.fullText.isNotBlank()}
     val types=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}
-    if(!hasReadyNote||types.isEmpty())continue
+    if(sourceNotes.isEmpty()||types.isEmpty())continue
+
+    val fingerprint=noteSetFingerprint(sourceNotes)
     val existing=dao.getDailyQuizPack(collection.id,currentDay)
-    if(existing?.status in setOf("READY","QUEUED","WORKING"))continue
+    val sourceChanged=existing==null||existing.sourceFingerprint!=fingerprint
+    if(!sourceChanged&&existing?.status in setOf("READY","QUEUED","WORKING"))continue
+
+    val revision=when{
+     existing==null->1
+     sourceChanged->(existing.revision+1).coerceAtLeast(1)
+     else->existing.revision.coerceAtLeast(1)
+    }
     val request=router.questionCount()
     dao.putDailyQuizPack(
      DailyQuizPack(
@@ -315,14 +324,16 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       progress=0,
       requestedCount=request,
       actualCount=0,
-      message="Waiting to prepare today's pack."
+      message="Preparing a fresh question set from all saved notes…",
+      sourceFingerprint=fingerprint,
+      revision=revision
      )
     )
     DailyQuizPackWorker.schedule(activity,collection.id,currentDay)
     scheduled++
    }
-   if(scheduled==0)toast="No new chat packs are available today. Add a completed note in a new chat to enable this button."
-   else toast="Preparing today's quiz packs for $scheduled chat(s)."
+   if(scheduled==0)toast="All current chat notes already have today's pack. Add a new note to a chat to unlock a fresh pack."
+   else toast="Preparing fresh quiz packs from all notes for $scheduled chat(s)."
   }
  }
 
@@ -430,12 +441,29 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  }
  suspend fun startQuiz(collection:StudyCollection){
   quizMessage=""
-  val completedToday=dao.getCompletedToday(collection.id,currentDay)
-  if(completedToday!=null){
-   quizMessage="You've completed today's quiz for this collection. A new pack will be available tomorrow."
+  val dailyPack=dao.getDailyQuizPack(collection.id,currentDay)
+  if(dailyPack?.status!="READY"){
+   quizMessage="Today's fresh pack is not ready yet. Use Today Quiz Pack first."
    return
   }
-  val open=dao.getOpenSessionForDay(collection.id,currentDay)
+  val sourceNotes=dao.getNotes(collection.id).filter{it.analysisComplete&&it.fullText.isNotBlank()}
+  val currentFingerprint=noteSetFingerprint(sourceNotes)
+  if(dailyPack.sourceFingerprint!=currentFingerprint){
+   dao.putDailyQuizPack(dailyPack.copy(
+    status="STALE",progress=0,questionIdsJson="[]",actualCount=0,
+    message="New notes were added. Build a fresh pack from all notes."
+   ))
+   quizMessage="New notes were added. Prepare today's fresh pack again."
+   return
+  }
+
+  val revisionDayKey="$currentDay#${dailyPack.revision}"
+  val completedToday=dao.getCompletedToday(collection.id,revisionDayKey)
+  if(completedToday!=null){
+   quizMessage="You've completed this note-set's quiz today. Add a new note and build a fresh pack to take another."
+   return
+  }
+  val open=dao.getOpenSessionForDay(collection.id,revisionDayKey)
   if(open!=null){
    val bank=dao.getQuestions(collection.id)
    val ids=readLongArray(open.questionIdsJson)
@@ -446,35 +474,32 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     page="QuizRun";return
    }
   }
-  val dailyPack=dao.getDailyQuizPack(collection.id,currentDay)
-  if(dailyPack?.status!="READY"){
-   quizMessage="Today's pack is not ready yet. Use Today Quiz Pack on the Home or Quiz tab first."
-   return
-  }
+
   val bank=dao.getQuestions(collection.id)
   val ids=readLongArray(dailyPack.questionIdsJson)
   val pack=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
-  if(pack.size!=ids.size||pack.size!=dailyPack.requestedCount){
+  val freshPack=pack.filter{it.packDayKey==currentDay&&it.packRevision==dailyPack.revision}
+  if(freshPack.size!=ids.size||freshPack.size!=dailyPack.requestedCount){
    dao.putDailyQuizPack(dailyPack.copy(
-    status="FAILED",progress=0,actualCount=pack.size,
-    message="Some saved questions are missing. Generate today's pack again."
+    status="FAILED",progress=0,actualCount=freshPack.size,
+    message="Some saved fresh questions are missing. Generate today's pack again."
    ))
-   quizMessage="Today's saved pack is incomplete. Use Today Quiz Pack to rebuild it."
+   quizMessage="Today's fresh pack is incomplete. Use Today Quiz Pack to rebuild it."
    return
   }
   val sessionId=dao.addSession(
    QuizSession(
     collectionId=collection.id,
-    dayKey=currentDay,
-    questionIdsJson=JSONArray(pack.map{it.id}).toString(),
-    total=pack.size,
+    dayKey=revisionDayKey,
+    questionIdsJson=JSONArray(freshPack.map{it.id}).toString(),
+    total=freshPack.size,
     currentIndex=0
    )
   )
-  pack.forEach{dao.markShown(it.id,System.currentTimeMillis())}
+  freshPack.forEach{dao.markShown(it.id,System.currentTimeMillis())}
   val session=dao.getSession(sessionId)
   activeSession=session;activeSessionId=sessionId
-  activeQuestions=pack;answers.clear();questionIndex=0;page="QuizRun"
+  activeQuestions=freshPack;answers.clear();questionIndex=0;page="QuizRun"
  }
  suspend fun submitQuiz(){
   val session=activeSession?:return
