@@ -21,7 +21,7 @@ fun noteSetFingerprint(notes:List<StudyNote>):String{
    "${note.id}\u001f${note.createdAt}\u001f${note.fullText}"
   }
  val bytes=MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8))
- return bytes.joinToString(""){"%02x".format(it)}
+ return bytes.joinToString(""){(it.toInt() and 0xff).toString(16).padStart(2,'0')}
 }
 
 class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
