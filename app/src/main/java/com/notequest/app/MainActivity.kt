@@ -157,12 +157,16 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val noteSetsByCollection=allNotes
   .filter{it.analysisComplete&&it.fullText.isNotBlank()}
   .groupBy{it.collectionId}
- val noteFingerprints=noteSetsByCollection.mapValues{(_,items)->noteSetFingerprint(items)}
+ val noteFingerprints=collections.associate{collection->
+  val types=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
+  collection.id to dailyPackFingerprint(noteSetsByCollection[collection.id].orEmpty(),types,questionCount)
+ }
  val dailyPackMap=todayDailyPacks.associateBy{it.collectionId}
  val photoTodayNotes=notes.filter{note->
   note.analysisComplete&&Instant.ofEpochMilli(note.createdAt).atZone(ZoneId.of("Asia/Colombo")).toLocalDate().toString()==currentDay
  }
- val selectedFingerprint=noteSetFingerprint(notes.filter{it.analysisComplete&&it.fullText.isNotBlank()})
+ val selectedTypes=selectedCollection?.questionTypes?.split(",")?.map{it.trim()}?.filter{it.isNotBlank()}?.toSet().orEmpty()
+ val selectedFingerprint=dailyPackFingerprint(notes.filter{it.analysisComplete&&it.fullText.isNotBlank()},selectedTypes,questionCount)
  val selectedDailyPack=dailyPackMap[selectedCollectionId]
  val photoSessionCanAddToday=photoTodayNotes.isEmpty()||(
   selectedDailyPack!=null&&
@@ -240,7 +244,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    val todaysNotes=existingNotes.filter{note->
     Instant.ofEpochMilli(note.createdAt).atZone(ZoneId.of("Asia/Colombo")).toLocalDate().toString()==currentDay
    }
-   val currentFingerprint=noteSetFingerprint(existingNotes)
+   val currentTypes=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
+   val currentFingerprint=dailyPackFingerprint(existingNotes,currentTypes,router.questionCount())
    val existingPack=dao.getDailyQuizPack(collection.id,currentDay)
    val canAddToday=todaysNotes.isEmpty()||(
     existingPack!=null&&
@@ -270,7 +275,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      analysisComplete=pair.second.analysisCompleted
     ))
     val updatedNotes=dao.getNotes(collection.id).filter{it.analysisComplete&&it.fullText.isNotBlank()}
-    val updatedFingerprint=noteSetFingerprint(updatedNotes)
+    val updatedFingerprint=dailyPackFingerprint(updatedNotes,currentTypes,router.questionCount())
     val previousPack=dao.getDailyQuizPack(collection.id,currentDay)
     if(previousPack!=null&&previousPack.sourceFingerprint!=updatedFingerprint){
      dao.putDailyQuizPack(previousPack.copy(
@@ -302,20 +307,28 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    val freshCollections=dao.getCollections()
    for(collection in freshCollections){
     val sourceNotes=dao.getNotes(collection.id).filter{it.analysisComplete&&it.fullText.isNotBlank()}
-    val types=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}
+    val types=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
     if(sourceNotes.isEmpty()||types.isEmpty())continue
 
-    val fingerprint=noteSetFingerprint(sourceNotes)
-    val existing=dao.getDailyQuizPack(collection.id,currentDay)
-    val sourceChanged=existing==null||existing.sourceFingerprint!=fingerprint
-    if(!sourceChanged&&existing?.status in setOf("READY","QUEUED","WORKING"))continue
+    val request=router.questionCount()
+    val fingerprint=dailyPackFingerprint(sourceNotes,types,request)
+    val existingToday=dao.getDailyQuizPack(collection.id,currentDay)
+    val latest=dao.getLatestDailyQuizPack(collection.id)
+    val sourceChanged=latest==null||latest.sourceFingerprint!=fingerprint
+    if(existingToday?.sourceFingerprint==fingerprint&&existingToday.status in setOf("READY","QUEUED","WORKING"))continue
 
     val revision=when{
-     existing==null->1
-     sourceChanged->(existing.revision+1).coerceAtLeast(1)
-     else->existing.revision.coerceAtLeast(1)
+     latest==null->1
+     sourceChanged->(latest.revision+1).coerceAtLeast(1)
+     existingToday!=null->existingToday.revision.coerceAtLeast(1)
+     else->latest.revision.coerceAtLeast(1)
     }
-    val request=router.questionCount()
+    val freshGeneration=when{
+     sourceChanged->true
+     existingToday!=null->existingToday.freshGeneration
+     latest?.freshGeneration==true&&latest.status!="READY"->true
+     else->false
+    }
     dao.putDailyQuizPack(
      DailyQuizPack(
       collectionId=collection.id,
@@ -324,16 +337,17 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       progress=0,
       requestedCount=request,
       actualCount=0,
-      message="Preparing a fresh question set from all saved notes…",
+      message=if(freshGeneration)"Preparing brand-new questions from all saved notes…" else "Selecting today's questions from the saved question bank…",
       sourceFingerprint=fingerprint,
-      revision=revision
+      revision=revision,
+      freshGeneration=freshGeneration
      )
     )
     DailyQuizPackWorker.schedule(activity,collection.id,currentDay)
     scheduled++
    }
-   if(scheduled==0)toast="All current chat notes already have today's pack. Add a new note to a chat to unlock a fresh pack."
-   else toast="Preparing fresh quiz packs from all notes for $scheduled chat(s)."
+   if(scheduled==0)toast="All current chats already have today's packs. Add a new note or update quiz settings to prepare a new set."
+   else toast=if(scheduled==1)"Preparing today's quiz for 1 chat…" else "Preparing today's quizzes for $scheduled chats…"
   }
  }
 
@@ -449,7 +463,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
    return
   }
   val sourceNotes=dao.getNotes(collection.id).filter{it.analysisComplete&&it.fullText.isNotBlank()}
-  val currentFingerprint=noteSetFingerprint(sourceNotes)
+  val currentTypes=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
+  val currentFingerprint=dailyPackFingerprint(sourceNotes,currentTypes,router.questionCount())
   if(dailyPack.sourceFingerprint!=currentFingerprint){
    dao.putDailyQuizPack(dailyPack.copy(
     status="STALE",progress=0,questionIdsJson="[]",actualCount=0,
