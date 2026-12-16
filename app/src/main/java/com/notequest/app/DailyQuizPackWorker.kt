@@ -24,6 +24,12 @@ fun noteSetFingerprint(notes:List<StudyNote>):String{
  return bytes.joinToString(""){(it.toInt() and 0xff).toString(16).padStart(2,'0')}
 }
 
+fun dailyPackFingerprint(notes:List<StudyNote>,enabledTypes:Set<String>,requestedCount:Int):String{
+ val source=noteSetFingerprint(notes)+"\\u001e"+enabledTypes.sorted().joinToString(",")+"\\u001e"+requestedCount
+ val bytes=MessageDigest.getInstance("SHA-256").digest(source.toByteArray(Charsets.UTF_8))
+ return bytes.joinToString(""){(it.toInt() and 0xff).toString(16).padStart(2,'0')}
+}
+
 class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
  override suspend fun doWork():Result=withContext(Dispatchers.IO){
   val collectionId=inputData.getLong(KEY_COLLECTION_ID,-1L)
@@ -71,7 +77,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     return@withContext Result.failure()
    }
 
-   val fingerprint=noteSetFingerprint(notes)
+   val fingerprint=dailyPackFingerprint(notes,enabledTypes,pack.requestedCount)
    if(pack.sourceFingerprint.isNotBlank()&&pack.sourceFingerprint!=fingerprint){
     update("STALE",0,"New notes were added. Tap Today Quiz Pack again to rebuild from all notes.")
     return@withContext Result.failure()
