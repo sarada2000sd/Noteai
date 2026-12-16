@@ -33,6 +33,15 @@ class NoteSetFingerprintTest {
   assertNotEquals(original,noteSetFingerprint(listOf(first.copy(fullText="Updated engine notes"))))
  }
 
+
+ @Test fun dailyPackFingerprintIncludesQuestionFormatsAndRequestedCount(){
+  val notes=listOf(note(1,"Engine basics","Four-stroke engine cycle"))
+  val types=setOf("multiple_choice","true_false")
+  val base=dailyPackFingerprint(notes,types,20)
+  assertNotEquals(base,dailyPackFingerprint(notes,types+ "word_order",20))
+  assertNotEquals(base,dailyPackFingerprint(notes,types,25))
+ }
+
  @Test fun incompleteNotesDoNotChangeReadySourceFingerprint(){
   val first=note(1,"Engine basics","Four-stroke engine cycle")
   val pending=note(2,"Pending note","Raw scan only").copy(analysisComplete=false)
