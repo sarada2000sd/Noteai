@@ -154,21 +154,43 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  }?:resultQuestions
  val resultAnswersForUi=resultSessionForUi?.let{readAnswers(it.answersJson)}?:resultAnswers
  var questionCounts by remember{mutableStateOf<Map<Long,Int>>(emptyMap())}
- val photoSessionUsedToday=notes.any{note->
+ val noteSetsByCollection=allNotes
+  .filter{it.analysisComplete&&it.fullText.isNotBlank()}
+  .groupBy{it.collectionId}
+ val noteFingerprints=noteSetsByCollection.mapValues{(_,items)->noteSetFingerprint(items)}
+ val dailyPackMap=todayDailyPacks.associateBy{it.collectionId}
+ val photoTodayNotes=notes.filter{note->
   note.analysisComplete&&Instant.ofEpochMilli(note.createdAt).atZone(ZoneId.of("Asia/Colombo")).toLocalDate().toString()==currentDay
  }
+ val selectedFingerprint=noteSetFingerprint(notes.filter{it.analysisComplete&&it.fullText.isNotBlank()})
+ val selectedDailyPack=dailyPackMap[selectedCollectionId]
+ val photoSessionCanAddToday=photoTodayNotes.isEmpty()||(
+  selectedDailyPack!=null&&
+   selectedDailyPack.sourceFingerprint==selectedFingerprint&&
+   selectedDailyPack.status in setOf("READY","FAILED")
+ )
  val eligibleDailyCollections=collections.filter{collection->
-  collection.questionTypes.split(",").any{it.isNotBlank()}&&allNotes.any{it.collectionId==collection.id&&it.analysisComplete&&it.fullText.isNotBlank()}
+  collection.questionTypes.split(",").any{it.isNotBlank()}&&noteSetsByCollection[collection.id].orEmpty().isNotEmpty()
  }
- val dailyPackMap=todayDailyPacks.associateBy{it.collectionId}
  val dailyPackCandidates=eligibleDailyCollections.filter{collection->
-  dailyPackMap[collection.id]?.status !in setOf("READY","QUEUED","WORKING")
+  val pack=dailyPackMap[collection.id]
+  val latestFingerprint=noteFingerprints[collection.id].orEmpty()
+  pack?.status !in setOf("QUEUED","WORKING")&&
+   (pack==null||pack.sourceFingerprint!=latestFingerprint||pack.status in setOf("FAILED","STALE"))
  }
- val dailyPackRunning=todayDailyPacks.any{it.status=="QUEUED"||it.status=="WORKING"}
+ val dailyPackRunning=eligibleDailyCollections.any{collection->
+  dailyPackMap[collection.id]?.status in setOf("QUEUED","WORKING")
+ }
  val dailyPackProgress=if(eligibleDailyCollections.isEmpty())0 else
   (eligibleDailyCollections.sumOf{collection->dailyPackMap[collection.id]?.progress?:0}/eligibleDailyCollections.size).coerceIn(0,100)
- val dailyPackReadyCount=eligibleDailyCollections.count{dailyPackMap[it.id]?.status=="READY"}
- val dailyPackFailure=todayDailyPacks.firstOrNull{it.status=="FAILED"}?.message.orEmpty()
+ val dailyPackReadyCount=eligibleDailyCollections.count{collection->
+  val pack=dailyPackMap[collection.id]
+  pack?.status=="READY"&&pack.sourceFingerprint==noteFingerprints[collection.id]
+ }
+ val dailyPackFailure=eligibleDailyCollections.firstNotNullOfOrNull{collection->
+  val pack=dailyPackMap[collection.id]
+  if(pack?.status=="FAILED")pack.message else null
+ }.orEmpty()
 
  val galleryPicker=rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)){uris:List<Uri>->
   if(uris.isNotEmpty()){
@@ -213,11 +235,22 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   if(uris.isEmpty()){toast="Add at least one photo first.";showPhotoQueue=true;return}
   val collection=selectedCollection
   if(collection==null){toast="Choose a collection first.";return}
-  val alreadyAddedToday=notes.any{note->
-   note.analysisComplete&&Instant.ofEpochMilli(note.createdAt).atZone(ZoneId.of("Asia/Colombo")).toLocalDate().toString()==currentDay
-  }
-  if(alreadyAddedToday){toast="This collection already has a completed note today. You can add another tomorrow.";return}
   scope.launch{
+   val existingNotes=dao.getNotes(collection.id).filter{it.analysisComplete&&it.fullText.isNotBlank()}
+   val todaysNotes=existingNotes.filter{note->
+    Instant.ofEpochMilli(note.createdAt).atZone(ZoneId.of("Asia/Colombo")).toLocalDate().toString()==currentDay
+   }
+   val currentFingerprint=noteSetFingerprint(existingNotes)
+   val existingPack=dao.getDailyQuizPack(collection.id,currentDay)
+   val canAddToday=todaysNotes.isEmpty()||(
+    existingPack!=null&&
+     existingPack.sourceFingerprint==currentFingerprint&&
+     existingPack.status in setOf("READY","FAILED")
+   )
+   if(!canAddToday){
+    toast="Prepare today's quiz pack first. Once it is ready, you can add another note to this chat today."
+    return@launch
+   }
    processing=true
    processStage="Image reading";processMessage="Preparing selected pages"
    processProgress=0.03f;processPage=0;processTotal=uris.size
@@ -236,12 +269,22 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      fullText=pair.second.fullNote,summary=pair.second.summary,pageCount=uris.size,
      analysisComplete=pair.second.analysisCompleted
     ))
+    val updatedNotes=dao.getNotes(collection.id).filter{it.analysisComplete&&it.fullText.isNotBlank()}
+    val updatedFingerprint=noteSetFingerprint(updatedNotes)
+    val previousPack=dao.getDailyQuizPack(collection.id,currentDay)
+    if(previousPack!=null&&previousPack.sourceFingerprint!=updatedFingerprint){
+     dao.putDailyQuizPack(previousPack.copy(
+      status="STALE",progress=0,questionIdsJson="[]",actualCount=0,
+      message="A new note was added. Today's quiz pack needs a fresh set from all notes.",
+      completedAt=0L
+     ))
+    }
     cleanupCameraPhotos(uris)
     photoQueue=emptyList()
     processStage="Completed"
     processMessage=if(pair.second.analysisCompleted)"Your note was read and saved successfully." else "Original text was saved. Retry AI organization when ready."
     processProgress=1f
-    toast=if(pair.second.analysisCompleted)"Your last note was read successfully." else "Raw text saved. AI organization can be retried."
+    toast=if(pair.second.analysisCompleted)"Your last note was read successfully. Today's quiz pack can now be rebuilt." else "Raw text saved. AI organization can be retried."
    }catch(error:Exception){
     processStage="Could not complete"
     processMessage=error.message?: "An unexpected error occurred while processing the photos."
