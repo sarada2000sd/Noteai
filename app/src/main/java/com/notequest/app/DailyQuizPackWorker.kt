@@ -57,91 +57,130 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    }
 
    val requested=pack.requestedCount.coerceIn(5,40)
-   val allQuestions=dao.getQuestions(collectionId)
-   var allowed=allQuestions.filter{it.type in enabledTypes}
-   var selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
-   fun missingTypes():Set<String> = enabledTypes-allowed.map{it.type}.toSet()
+   var allQuestions=dao.getQuestions(collectionId)
+   var allowed=allQuestions
+    .filter{it.type in enabledTypes}
+    .distinctBy{QuestionSelector.normalize(it.prompt)}
+   val targets=QuestionSelector.typeTargets(requested,enabledTypes)
 
-   if(selected.size<requested||missingTypes().isNotEmpty()){
-    val missing=requested-selected.size
-    update("WORKING",25,"Preparing more questions for the enabled formats…",actual=selected.size)
+   fun typeDeficits():Map<String,Int>{
+    val counts=allowed.groupingBy{it.type}.eachCount()
+    return targets.mapValues{(type,target)->(target-(counts[type]?:0)).coerceAtLeast(0)}
+     .filterValues{it>0}
+   }
+   var selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
+
+   if(selected.size<requested||typeDeficits().isNotEmpty()){
+    update("WORKING",25,"Building today's pack in verified batches…",actual=selected.size)
     val apiKey=LocalVault(applicationContext).read()
     if(apiKey.isBlank()){
-     update("FAILED",0,"The question bank has ${selected.size}/$requested questions. Add a Gemini API key to generate the missing questions.",actual=selected.size)
+     val missing=typeDeficits()
+     val details=if(missing.isEmpty())"" else " Missing type quotas: "+missing.entries.joinToString{it.key+" "+it.value}
+     update("FAILED",0,"The question bank has ${selected.size}/$requested questions.$details Add a Gemini API key to generate the missing questions.",actual=selected.size)
      return@withContext Result.failure()
     }
 
     val client=GeminiClient(apiKey,ModelRouter(applicationContext))
-    val orderedNotes=notes.sortedBy{note->
-     allQuestions.count{it.noteId==note.id}
-    }
+    val batchSize=6
+    val maxAttempts=((requested+batchSize-1)/batchSize*3+2).coerceIn(8,18)
+    var attempts=0
+    var consecutiveNoProgress=0
     var lastGenerationError=""
-    var generatedAny=false
-    for((noteIndex,note) in orderedNotes.withIndex()){
-     if(selected.size>=requested&&missingTypes().isEmpty())break
-     val stillMissing=(requested-selected.size).coerceAtLeast(0)
-     val typesToGenerate=missingTypes().ifEmpty{enabledTypes}
-     val generationCount=(stillMissing+typesToGenerate.size*2+3).coerceIn(6,24)
-     val generationProgress=42+((noteIndex.toFloat()/orderedNotes.size.coerceAtLeast(1))*30f).toInt()
+
+    while(attempts<maxAttempts&&(selected.size<requested||typeDeficits().isNotEmpty())){
+     val deficits=typeDeficits()
+     val batchTypes=QuestionSelector.batchTargets(deficits,batchSize)
+     if(batchTypes.isEmpty())break
+
+     val noteOrder=notes.sortedBy{note->allowed.count{it.noteId==note.id}}
+     val note=noteOrder[attempts%noteOrder.size]
+     val progress=30+((attempts.toFloat()/maxAttempts)*45f).toInt()
+     val requestedThisBatch=batchTypes.values.sum()
      update(
-      "WORKING",generationProgress,
-      "Generating questions from note ${noteIndex+1} of ${orderedNotes.size}…",
+      "WORKING",progress,
+      "Generating batch ${attempts+1} · $requestedThisBatch question(s) from ${note.title}…",
       actual=selected.size
      )
+
      val generated=client.generateQuestions(
-      collectionId,note.id,note.fullText,generationCount,typesToGenerate
+      collectionId=collectionId,
+      noteId=note.id,
+      text=note.fullText,
+      count=requestedThisBatch,
+      enabledTypes=batchTypes.keys,
+      excludedPrompts=allQuestions.map{it.prompt},
+      requestedTypeCounts=batchTypes
      )
+
      if(generated.isFailure){
       lastGenerationError=generated.exceptionOrNull()?.message?:"Question generation failed."
-      continue
-     }
-     val latestExisting=dao.getQuestions(collectionId)
-     val additions=generated.getOrThrow()
-      .filter{it.type in enabledTypes}
-      .filter{candidate->latestExisting.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}}
-      .map{q->
-       StudyQuestion(
-        collectionId=collectionId,
-        noteId=note.id,
-        prompt=q.prompt,
-        choicesJson=JSONArray(q.choices).toString(),
-        correctAnswer=q.answer,
-        explanation=q.explanation,
-        sourceEvidence=q.sourceEvidence,
-        concept=q.concept,
-        difficulty=q.difficulty,
-        type=q.type
-       )
+      consecutiveNoProgress++
+     }else{
+      val additions=generated.getOrThrow()
+       .filter{it.type in batchTypes.keys}
+       .filter{candidate->
+        allQuestions.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}
+       }
+       .map{q->
+        StudyQuestion(
+         collectionId=collectionId,
+         noteId=note.id,
+         prompt=q.prompt,
+         choicesJson=JSONArray(q.choices).toString(),
+         correctAnswer=q.answer,
+         explanation=q.explanation,
+         sourceEvidence=q.sourceEvidence,
+         concept=q.concept,
+         difficulty=q.difficulty,
+         type=q.type
+        )
+       }
+      if(additions.isNotEmpty()){
+       dao.addQuestions(additions)
+       allQuestions=dao.getQuestions(collectionId)
+       allowed=allQuestions
+        .filter{it.type in enabledTypes}
+        .distinctBy{QuestionSelector.normalize(it.prompt)}
+       selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
+       consecutiveNoProgress=0
+      }else{
+       consecutiveNoProgress++
       }
-     if(additions.isNotEmpty()){
-      dao.addQuestions(additions)
-      generatedAny=true
      }
-     allowed=dao.getQuestions(collectionId).filter{it.type in enabledTypes}
-     selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
+     attempts++
+     if(consecutiveNoProgress>=4)break
     }
-    if(!generatedAny&&selected.size<requested&&lastGenerationError.isNotBlank()){
+
+    val finalDeficits=typeDeficits()
+    if(selected.size<requested||finalDeficits.isNotEmpty()){
+     val formatDetails=targets.entries.joinToString(", "){(type,target)->
+      val have=allowed.count{it.type==type}
+      "$type $have/$target"
+     }
+     val detail=if(lastGenerationError.isNotBlank()&&selected.size==0){
+      "Gemini could not generate valid questions: $lastGenerationError"
+     }else{
+      "Generated ${selected.size}/$requested valid questions. Format coverage: $formatDetails."
+     }
      update(
       "FAILED",0,
-      "Could not complete today's pack: $lastGenerationError",
+      "$detail The app stopped after $attempts batches to avoid repeating the same failed request. Add more source notes or adjust enabled question types, then tap Retry.",
       actual=selected.size
      )
      return@withContext Result.failure()
     }
-    update("WORKING",78,"Balancing questions across the enabled formats…",actual=selected.size)
+    update("WORKING",88,"Checking the final question count and format balance…",actual=selected.size)
    }
 
-   val missingAtEnd=missingTypes()
-   if(selected.size<requested||missingAtEnd.isNotEmpty()){
-    val detail=if(missingAtEnd.isNotEmpty())"No valid questions were available for: ${missingAtEnd.joinToString(", ")}." else "Only ${selected.size}/$requested distinct questions are available."
+   selected=QuestionSelector.makePack(allowed,requested,System.currentTimeMillis(),enabledTypes)
+   if(selected.size!=requested){
     update(
      "FAILED",0,
-     "$detail Add more notes or enable other question types, then retry.",
+     "Final pack validation failed: ${selected.size}/$requested unique questions are available. No incomplete pack was marked ready.",
      actual=selected.size
     )
     return@withContext Result.failure()
    }
-
    val ids=JSONArray(selected.map{it.id}).toString()
    update("READY",100,"Today's quiz pack is ready.",ids,selected.size)
    Result.success()
