@@ -29,6 +29,15 @@ object QuestionSelector {
   return allocated.filterValues{it>0}
  }
 
+ fun freshPackQuestions(
+  bank:List<StudyQuestion>,
+  dayKey:String,
+  revision:Int,
+  enabledTypes:Set<String>
+ ):List<StudyQuestion> = bank.filter{
+  it.packDayKey==dayKey&&it.packRevision==revision&&it.type in enabledTypes
+ }
+
  fun makePack(
   bank:List<StudyQuestion>,
   requested:Int,
