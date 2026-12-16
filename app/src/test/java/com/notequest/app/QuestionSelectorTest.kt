@@ -120,6 +120,34 @@ class QuestionSelectorTest {
   assertFalse(batch.containsKey("true_false"))
  }
 
+
+ @Test fun freshPackSelectionNeverReusesQuestionsFromPreviousRevision(){
+  val previous=question(1,"Define the compression ratio.")
+   .copy(packDayKey="2026-12-16",packRevision=1)
+  val fresh=question(2,"Explain how the camshaft controls valve timing.")
+   .copy(packDayKey="2026-12-16",packRevision=2)
+  val enabled=setOf("multiple_choice")
+  val selected=QuestionSelector.freshPackQuestions(
+   listOf(previous,fresh),"2026-12-16",2,enabled
+  )
+  assertEquals(1,selected.size)
+  assertEquals(2L,selected.single().id)
+ }
+
+ @Test fun freshPackSelectionRejectsOtherDaysAndDisabledTypes(){
+  val sameRevision=question(1,"What is an ECU?")
+   .copy(packDayKey="2026-12-16",packRevision=2,type="multiple_choice")
+  val oldDay=question(2,"What is a starter motor?")
+   .copy(packDayKey="2026-12-15",packRevision=2,type="multiple_choice")
+  val disabled=question(3,"A thermostat regulates temperature.")
+   .copy(packDayKey="2026-12-16",packRevision=2,type="true_false")
+  val selected=QuestionSelector.freshPackQuestions(
+   listOf(sameRevision,oldDay,disabled),
+   "2026-12-16",2,setOf("multiple_choice")
+  )
+  assertEquals(listOf(1L),selected.map{it.id})
+ }
+
  @Test fun normalizeIgnoresCaseAndPunctuation(){
   assertEquals(
    QuestionSelector.normalize("What IS an ECU?"),
