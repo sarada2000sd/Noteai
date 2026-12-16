@@ -568,8 +568,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       toast="Collection deleted."
      }},{c->editingQuestionTypes=c;openPhotoAfterTypes=false})
      "Collection"->CollectionScreen(
-      selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,photoQueue.size,photoSessionUsedToday,
-      {if(photoSessionUsedToday)toast="This chat already has a completed note today." else {editingQuestionTypes=selectedCollection;openPhotoAfterTypes=true}},
+      selectedCollection,notes,processing,processStage,processMessage,processProgress,processPage,processTotal,photoQueue.size,!photoSessionCanAddToday,
+      {if(!photoSessionCanAddToday)toast="Prepare today's quiz pack first. That unlocks another note session for this chat." else {editingQuestionTypes=selectedCollection;openPhotoAfterTypes=true}},
       {note->selectedNoteId=note.id;page="NoteDetail"},
       {startPhotoProcessing(photoQueue.toList())},
       {selectedCollection?.let{editingQuestionTypes=it;openPhotoAfterTypes=false}}
@@ -587,7 +587,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       }
      })
      "Quiz"->QuizHomeScreen(
-      collections,questionCounts,questionCount,todayDailyPacks,completed,currentDay,
+      collections,questionCounts,questionCount,todayDailyPacks,noteFingerprints,completed,currentDay,
       dailyPackCandidates.size,eligibleDailyCollections.size,dailyPackReadyCount,dailyPackProgress,dailyPackRunning,dailyPackFailure,
       quizMessage,{quizMessage=""},{buildTodayQuizPacks()},{collection->scope.launch{startQuiz(collection)}}
      )
@@ -951,7 +951,7 @@ private val QUESTION_TYPE_OPTIONS=listOf(
 
 @Composable private fun CollectionScreen(
  collection:StudyCollection?,notes:List<StudyNote>,processing:Boolean,stage:String,message:String,progress:Float,done:Int,total:Int,
- selectedPhotoCount:Int,photoSessionUsedToday:Boolean,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onRetry:()->Unit,onEditQuestionTypes:()->Unit
+ selectedPhotoCount:Int,photoSessionBlockedToday:Boolean,onAdd:()->Unit,onOpen:(StudyNote)->Unit,onRetry:()->Unit,onEditQuestionTypes:()->Unit
 ){
  val lastSuccessfulNote=notes.firstOrNull{it.analysisComplete}
  Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp)){
@@ -965,12 +965,12 @@ private val QUESTION_TYPE_OPTIONS=listOf(
     TextButton(onClick=onEditQuestionTypes){Icon(Icons.Default.Edit,null,tint=Yellow);Text(" Edit",color=Yellow)}
    }
   }
-  Button(onClick=onAdd,enabled=!processing&&!photoSessionUsedToday&&collection!=null,
+  Button(onClick=onAdd,enabled=!processing&&!photoSessionBlockedToday&&collection!=null,
    modifier=Modifier.fillMaxWidth().height(52.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(15.dp)){
    Icon(Icons.Default.AddPhotoAlternate,null)
-   Text(if(photoSessionUsedToday)"  Photo session used today" else "  Add notebook photos")
+   Text(if(photoSessionBlockedToday)"  Build today's pack to unlock photos" else "  Add notebook photos")
   }
-  if(photoSessionUsedToday)Text("One successful note upload is allowed per chat each day. You can add the next set after midnight.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=5.dp))
+  if(photoSessionBlockedToday)Text("After a successful note is saved, prepare today's quiz pack. That unlocks one more note session for this chat. Each new pack uses all notes in the chat.",fontSize=11.sp,color=Muted,modifier=Modifier.padding(top=5.dp))
   if(processing){
    Card(Modifier.fillMaxWidth().padding(top=12.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(17.dp)){
     Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -989,7 +989,7 @@ private val QUESTION_TYPE_OPTIONS=listOf(
      if(selectedPhotoCount>0){
       Text("$selectedPhotoCount selected photos are kept temporarily for retry.",fontSize=11.sp,color=Muted)
       Button(onClick=onRetry,modifier=Modifier.fillMaxWidth(),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(12.dp)){Icon(Icons.Default.Refresh,null);Text("  Retry processing")}
-      TextButton(onClick=onAdd,enabled=!photoSessionUsedToday){Text("Change selected photos",color=Yellow)}
+      TextButton(onClick=onAdd,enabled=!photoSessionBlockedToday){Text("Change selected photos",color=Yellow)}
      }
     }
    }
@@ -1116,6 +1116,7 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
  questionCounts:Map<Long,Int>,
  requestedCount:Int,
  dailyPacks:List<DailyQuizPack>,
+ currentFingerprints:Map<Long,String>,
  completed:List<QuizSession>,
  currentDay:String,
  dailyCandidates:Int,
@@ -1138,15 +1139,19 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
   }else{
    items.forEach{collection->
     val pack=packByCollection[collection.id]
-    val completedToday=completed.any{it.collectionId==collection.id&&it.dayKey==currentDay&&it.submittedAt>0}
+    val packMatchesCurrentNotes=pack!=null&&pack.sourceFingerprint==currentFingerprints[collection.id]
+    val revisionDayKey="$currentDay#${pack?.revision?:0}"
+    val completedToday=completed.any{it.collectionId==collection.id&&it.dayKey==revisionDayKey&&it.submittedAt>0}
     val bankCount=questionCounts[collection.id]?:0
-    val canStart=pack?.status=="READY"&&!completedToday
+    val canStart=pack?.status=="READY"&&packMatchesCurrentNotes&&!completedToday
     val statusText=when{
-     completedToday->"Completed for today"
-     pack?.status=="READY"->"${pack.actualCount} questions ready"
+     completedToday->"Completed for this note set today"
+     pack?.status=="READY"&&!packMatchesCurrentNotes->"New notes added · rebuild today's pack"
+     pack?.status=="READY"->"${pack.actualCount} fresh questions ready"
      pack?.status=="WORKING"->"Preparing today's pack · ${pack.progress}%"
      pack?.status=="QUEUED"->"Waiting to prepare today's pack"
      pack?.status=="FAILED"->"Pack needs a retry"
+     pack?.status=="STALE"->"New notes added · rebuild today's pack"
      bankCount==0->"No saved questions yet"
      else->"Waiting for Today Quiz Pack"
     }
@@ -1183,9 +1188,9 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
        Icon(if(completedToday)Icons.Default.CheckCircle else Icons.Default.PlayArrow,null)
        Text(
         when{
-         completedToday->"  Completed for today"
-         pack?.status=="READY"->"  Start / resume quiz"
-         else->"  Waiting for daily pack"
+         completedToday->"  Completed for this note set"
+         pack?.status=="READY"&&packMatchesCurrentNotes->"  Start / resume quiz"
+         else->"  Waiting for fresh daily pack"
         },fontWeight=FontWeight.Bold
        )
       }
