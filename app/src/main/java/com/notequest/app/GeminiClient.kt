@@ -125,7 +125,7 @@ $raw"""
    if("fill_blank" in requestedTypes)append("- fill_blank: write a sentence with one meaningful blank shown as ____; provide four plausible word/phrase options and exactly one correct option.\n")
    if("word_order" in requestedTypes)append("- word_order: provide a short instruction in the question field (for example, 'Arrange the words to form a correct sentence.'). Put the sentence's individual words in a SHUFFLED choices array; answer is the correctly ordered complete sentence. Do not include the word list inside the question text.\n")
   }
-  val targetPlan=targetCounts.entries.sortedBy{it.key}.joinToString("\\n"){(type,amount)->"- $type: exactly $amount"}
+  val targetPlan=targetCounts.entries.sortedBy{it.key}.joinToString("\n"){(type,amount)->"- $type: exactly $amount"}
   val excludedJson=JSONArray(excludedPrompts.filter{it.isNotBlank()}.takeLast(60)).toString()
   val prompt="""Create exactly $totalRequested high-quality study questions using ONLY the source text below.
 Return valid JSON only with {"questions":[{"question":"...","type":"one of the requested types","choices":["..."],"answer":"exact correct answer","explanation":"clear brief explanation grounded in source","sourceEvidence":"short exact phrase or sentence from the source that supports the answer","concept":"internal concept tag","difficulty":"easy|medium|hard"}]}.
