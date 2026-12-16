@@ -495,28 +495,33 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   val bank=dao.getQuestions(collection.id)
   val ids=readLongArray(dailyPack.questionIdsJson)
   val pack=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
-  val freshPack=pack.filter{it.packDayKey==currentDay&&it.packRevision==dailyPack.revision}
-  if(freshPack.size!=ids.size||freshPack.size!=dailyPack.requestedCount){
+  val allowedTypes=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
+  val quizQuestions=if(dailyPack.freshGeneration){
+   pack.filter{it.packDayKey==currentDay&&it.packRevision==dailyPack.revision}
+  }else{
+   pack.filter{it.type in allowedTypes}
+  }
+  if(quizQuestions.size!=ids.size||quizQuestions.size!=dailyPack.requestedCount){
    dao.putDailyQuizPack(dailyPack.copy(
-    status="FAILED",progress=0,actualCount=freshPack.size,
-    message="Some saved fresh questions are missing. Generate today's pack again."
+    status="FAILED",progress=0,actualCount=quizQuestions.size,
+    message="Some saved questions are missing. Generate today's pack again."
    ))
-   quizMessage="Today's fresh pack is incomplete. Use Today Quiz Pack to rebuild it."
+   quizMessage="Today's pack is incomplete. Use Today Quiz Pack to rebuild it."
    return
   }
   val sessionId=dao.addSession(
    QuizSession(
     collectionId=collection.id,
     dayKey=revisionDayKey,
-    questionIdsJson=JSONArray(freshPack.map{it.id}).toString(),
-    total=freshPack.size,
+    questionIdsJson=JSONArray(quizQuestions.map{it.id}).toString(),
+    total=quizQuestions.size,
     currentIndex=0
    )
   )
-  freshPack.forEach{dao.markShown(it.id,System.currentTimeMillis())}
+  quizQuestions.forEach{dao.markShown(it.id,System.currentTimeMillis())}
   val session=dao.getSession(sessionId)
   activeSession=session;activeSessionId=sessionId
-  activeQuestions=freshPack;answers.clear();questionIndex=0;page="QuizRun"
+  activeQuestions=quizQuestions;answers.clear();questionIndex=0;page="QuizRun"
  }
  suspend fun submitQuiz(){
   val session=activeSession?:return
