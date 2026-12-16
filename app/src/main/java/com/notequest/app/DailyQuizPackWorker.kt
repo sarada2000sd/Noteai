@@ -104,7 +104,11 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
    var selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes)
    if(selected.size<requested||typeDeficits().isNotEmpty()){
-    update("WORKING",15,"Preparing a brand-new question set from all saved notes…",actual=selected.size)
+    update(
+     "WORKING",15,
+     if(pack.freshGeneration)"Preparing a brand-new question set from all saved notes…" else "Filling missing formats from the saved question bank…",
+     actual=selected.size
+    )
     val apiKey=LocalVault(applicationContext).read()
     if(apiKey.isBlank()){
      update("FAILED",0,"Add your Gemini API key in Settings to generate today's fresh questions.",actual=selected.size)
