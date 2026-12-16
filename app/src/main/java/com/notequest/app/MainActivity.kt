@@ -340,7 +340,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val exportLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
   if(uri!=null)scope.launch{
    runCatching{
-    val data=mapOf("schemaVersion" to 2,"collections" to dao.exportCollections(),"notes" to dao.exportNotes(),"questions" to dao.exportQuestions(),"sessions" to dao.exportSessions(),"dailyQuizPacks" to dao.exportDailyQuizPacks())
+    val data=mapOf("schemaVersion" to 3,"collections" to dao.exportCollections(),"notes" to dao.exportNotes(),"questions" to dao.exportQuestions(),"sessions" to dao.exportSessions(),"dailyQuizPacks" to dao.exportDailyQuizPacks())
     val json=Gson().toJson(data)
     withContext(Dispatchers.IO){activity.contentResolver.openOutputStream(uri)?.use{it.write(json.toByteArray())}?:error("Cannot create backup file.")}
    }.onSuccess{toast="Backup exported successfully."}.onFailure{toast="Backup failed: " + it.message}
@@ -358,9 +358,11 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     val td=object:TypeToken<List<DailyQuizPack>>(){}.type
     val cs=Gson().fromJson<List<StudyCollection>>(root.getAsJsonArray("collections"),tc)?:emptyList()
     val ns=Gson().fromJson<List<StudyNote>>(root.getAsJsonArray("notes"),tn)?:emptyList()
-    val qs=Gson().fromJson<List<StudyQuestion>>(root.getAsJsonArray("questions"),tq)?:emptyList()
+    val qs=(Gson().fromJson<List<StudyQuestion>>(root.getAsJsonArray("questions"),tq)?:emptyList())
+     .map{it.copy(packDayKey=it.packDayKey.orEmpty())}
     val ss=Gson().fromJson<List<QuizSession>>(root.getAsJsonArray("sessions"),ts)?:emptyList()
-    val ds=root.getAsJsonArray("dailyQuizPacks")?.let{Gson().fromJson<List<DailyQuizPack>>(it,td)}?:emptyList()
+    val ds=(root.getAsJsonArray("dailyQuizPacks")?.let{Gson().fromJson<List<DailyQuizPack>>(it,td)}?:emptyList())
+     .map{it.copy(sourceFingerprint=it.sourceFingerprint.orEmpty())}
     db.withTransaction{
      dao.clearSessions();dao.clearDailyQuizPacks();dao.clearQuestions();dao.clearNotes();dao.clearCollections()
      if(cs.isNotEmpty())dao.restoreCollections(cs)
