@@ -1163,10 +1163,11 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
     val pack=packByCollection[collection.id]
     val packMatchesCurrentNotes=pack!=null&&pack.sourceFingerprint==currentFingerprints[collection.id]
     val revisionDayKey="$currentDay#${pack?.revision?:0}"
-    val completedToday=completed.any{it.collectionId==collection.id&&it.dayKey==revisionDayKey&&it.submittedAt>0}
+    val completedToday=packMatchesCurrentNotes&&completed.any{it.collectionId==collection.id&&it.dayKey==revisionDayKey&&it.submittedAt>0}
     val bankCount=questionCounts[collection.id]?:0
     val canStart=pack?.status=="READY"&&packMatchesCurrentNotes&&!completedToday
     val statusText=when{
+     pack!=null&&!packMatchesCurrentNotes->"New notes added · rebuild today's pack"
      completedToday->"Completed for this note set today"
      pack?.status=="READY"&&!packMatchesCurrentNotes->"New notes added · rebuild today's pack"
      pack?.status=="READY"->"${pack.actualCount} fresh questions ready"
