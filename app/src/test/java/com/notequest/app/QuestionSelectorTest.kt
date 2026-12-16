@@ -65,6 +65,61 @@ class QuestionSelectorTest {
   assertEquals(1,QuestionSelector.makePack(bank,20,2_000_000L).size)
  }
 
+
+ @Test fun typeTargetsSplitRequestedCountEvenly(){
+  val targets=QuestionSelector.typeTargets(
+   20,setOf("multiple_choice","true_false","fill_blank")
+  )
+  assertEquals(20,targets.values.sum())
+  assertEquals(7,targets["multiple_choice"])
+  assertEquals(7,targets["fill_blank"])
+  assertEquals(6,targets["true_false"])
+ }
+
+ @Test fun batchTargetsNeverExceedMissingFormatCounts(){
+  val deficits=mapOf("multiple_choice" to 5,"true_false" to 3,"fill_blank" to 2)
+  val batch=QuestionSelector.batchTargets(deficits,6)
+  assertEquals(6,batch.values.sum())
+  batch.forEach{(type,count)->assertTrue(count<=deficits.getValue(type))}
+ }
+
+ @Test fun packBalancesFormatsWhenBankHasEnoughQuestions(){
+  val bank=buildList{
+   repeat(20){add(question(it.toLong()+1,"Multiple choice concept number $it.","multiple_choice"))}
+   repeat(20){add(question(it.toLong()+101,"True false concept number $it.","true_false"))}
+   repeat(20){add(question(it.toLong()+201,"Fill blank concept number $it.","fill_blank"))}
+  }
+  val enabled=setOf("multiple_choice","true_false","fill_blank")
+  val pack=QuestionSelector.makePack(bank,20,1_000_000L,enabled)
+  val counts=pack.groupingBy{it.type}.eachCount()
+  assertEquals(20,pack.size)
+  assertEquals(7,counts["multiple_choice"])
+  assertEquals(7,counts["fill_blank"])
+  assertEquals(6,counts["true_false"])
+ }
+
+ @Test fun missingFormatSlotsAreReallocatedWithoutShrinkingPack(){
+  val bank=buildList{
+   repeat(20){add(question(it.toLong()+1,"Multiple choice concept number $it.","multiple_choice"))}
+   add(question(101,"A thermostat regulates coolant temperature.","true_false"))
+  }
+  val enabled=setOf("multiple_choice","true_false")
+  val pack=QuestionSelector.makePack(bank,20,1_000_000L,enabled)
+  assertEquals(20,pack.size)
+  assertEquals(19,pack.count{it.type=="multiple_choice"})
+  assertEquals(1,pack.count{it.type=="true_false"})
+ }
+
+ @Test fun batchTargetsReturnOnlyExistingDeficits(){
+  val batch=QuestionSelector.batchTargets(
+   mapOf("multiple_choice" to 2,"true_false" to 0,"fill_blank" to 1),6
+  )
+  assertEquals(3,batch.values.sum())
+  assertEquals(2,batch["multiple_choice"])
+  assertEquals(1,batch["fill_blank"])
+  assertFalse(batch.containsKey("true_false"))
+ }
+
  @Test fun normalizeIgnoresCaseAndPunctuation(){
   assertEquals(
    QuestionSelector.normalize("What IS an ECU?"),
