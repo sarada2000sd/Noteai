@@ -136,7 +136,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
       text=combinedSource,
       count=requestedThisBatch,
       enabledTypes=batchTypes.keys,
-      excludedPrompts=excludedPrompts,
+      excludedPrompts=(excludedPrompts+revisionQuestions.map{it.prompt}).distinct(),
       requestedTypeCounts=batchTypes,
       validSourceNoteIds=noteIds
      )
