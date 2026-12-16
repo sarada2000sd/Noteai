@@ -45,7 +45,9 @@ data class StudyQuestion(
  val timesShown:Int=0,
  val timesCorrect:Int=0,
  val lastShownAt:Long=0,
- val nextDueAt:Long=0
+ val nextDueAt:Long=0,
+ @ColumnInfo(defaultValue="''") val packDayKey:String="",
+ @ColumnInfo(defaultValue="0") val packRevision:Int=0
 )
 
 @Entity(tableName="quiz_sessions", indices=[Index("collectionId"),Index("dayKey")])
@@ -74,7 +76,9 @@ data class DailyQuizPack(
  val actualCount:Int=0,
  val message:String="",
  val startedAt:Long=0,
- val completedAt:Long=0
+ val completedAt:Long=0,
+ @ColumnInfo(defaultValue="''") val sourceFingerprint:String="",
+ @ColumnInfo(defaultValue="0") val revision:Int=0
 )
 
 @Dao
@@ -135,7 +139,7 @@ interface StudyDao {
  @Insert suspend fun restoreSessions(items:List<QuizSession>)
 }
 
-@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class,DailyQuizPack::class],version=5,exportSchema=false)
+@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class,DailyQuizPack::class],version=6,exportSchema=false)
 abstract class StudyDatabase:RoomDatabase(){
  abstract fun dao():StudyDao
  companion object{
@@ -161,9 +165,17 @@ abstract class StudyDatabase:RoomDatabase(){
     database.execSQL("CREATE TABLE IF NOT EXISTS daily_quiz_packs (collectionId INTEGER NOT NULL, dayKey TEXT NOT NULL, questionIdsJson TEXT NOT NULL, status TEXT NOT NULL, progress INTEGER NOT NULL, requestedCount INTEGER NOT NULL, actualCount INTEGER NOT NULL, message TEXT NOT NULL, startedAt INTEGER NOT NULL, completedAt INTEGER NOT NULL, PRIMARY KEY(collectionId,dayKey))")
    }
   }
+  private val MIGRATION_5_6=object:Migration(5,6){
+   override fun migrate(database:SupportSQLiteDatabase){
+    database.execSQL("ALTER TABLE questions ADD COLUMN packDayKey TEXT NOT NULL DEFAULT ''")
+    database.execSQL("ALTER TABLE questions ADD COLUMN packRevision INTEGER NOT NULL DEFAULT 0")
+    database.execSQL("ALTER TABLE daily_quiz_packs ADD COLUMN sourceFingerprint TEXT NOT NULL DEFAULT ''")
+    database.execSQL("ALTER TABLE daily_quiz_packs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+   }
+  }
   fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){
    INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db")
-    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5)
+    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5,MIGRATION_5_6)
     .build().also{INSTANCE=it}
   }
  }
