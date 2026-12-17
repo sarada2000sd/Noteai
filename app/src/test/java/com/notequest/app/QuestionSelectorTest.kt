@@ -59,6 +59,27 @@ class QuestionSelectorTest {
   assertEquals(enabled,pack.map{it.type}.toSet())
  }
 
+ @Test fun fallbackAddsMissingSlotsUsingAlreadyCoveredEnabledTypes(){
+  val enabled=setOf("multiple_choice","true_false","fill_blank")
+  val targets=QuestionSelector.typeTargets(20,enabled)
+  val counts=mapOf("multiple_choice" to 5,"true_false" to 6,"fill_blank" to 7)
+  assertEquals(setOf("true_false","fill_blank"),QuestionSelector.fallbackTypesForDeficits(targets,counts,enabled))
+ }
+
+ @Test fun fallbackUsesAnyAvailableEnabledTypeWhenNoTypeReachedItsQuota(){
+  val enabled=setOf("multiple_choice","true_false")
+  val targets=QuestionSelector.typeTargets(20,enabled)
+  val counts=mapOf("multiple_choice" to 4,"true_false" to 3)
+  assertEquals(enabled,QuestionSelector.fallbackTypesForDeficits(targets,counts,enabled))
+ }
+
+ @Test fun fallbackDoesNotUseAnEnabledTypeWithNoQuestionsYet(){
+  val enabled=setOf("multiple_choice","true_false","fill_blank")
+  val targets=QuestionSelector.typeTargets(20,enabled)
+  val counts=mapOf("multiple_choice" to 7,"true_false" to 6,"fill_blank" to 0)
+  assertEquals(setOf("multiple_choice","true_false"),QuestionSelector.fallbackTypesForDeficits(targets,counts,enabled))
+ }
+
  @Test fun partialPackCanStartWhenEveryEnabledFormatIsRepresented(){
   val bank=buildList{
    repeat(7){add(question(it.toLong()+1,"MCQ concept $it","multiple_choice"))}

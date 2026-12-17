@@ -213,6 +213,86 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     }
 
 
+
+    if(selected.size<requested&&attempts<maxAttempts){
+     val initialCounts=revisionQuestions.groupingBy{it.type}.eachCount()
+     val fallbackTypes=QuestionSelector.fallbackTypesForDeficits(targets,initialCounts,enabledTypes)
+     var fallbackNoProgress=0
+     var fallbackAttempt=0
+     while(
+      attempts<maxAttempts&&
+       selected.size<requested&&
+       fallbackTypes.isNotEmpty()&&
+       fallbackNoProgress<5
+     ){
+      val remaining=requested-selected.size
+      val batchTypes=QuestionSelector.batchTargets(
+       QuestionSelector.typeTargets(remaining,fallbackTypes),
+       minOf(batchSize,remaining)
+      )
+      if(batchTypes.isEmpty())break
+      val requestedThisBatch=batchTypes.values.sum()
+      fallbackAttempt++
+      update(
+       "WORKING",
+       (78+(fallbackAttempt.toFloat()/5f*10f).toInt()).coerceAtMost(88),
+       "Filling the remaining $remaining question slot(s) using the enabled formats that have enough source coverage…",
+       actual=selected.size
+      )
+      val generated=client.generateQuestions(
+       collectionId=collectionId,
+       noteId=notes.last().id,
+       text=combinedSource,
+       count=requestedThisBatch,
+       enabledTypes=batchTypes.keys,
+       excludedPrompts=(excludedPrompts+revisionQuestions.map{it.prompt}).distinct(),
+       requestedTypeCounts=batchTypes,
+       validSourceNoteIds=noteIds
+      )
+      if(generated.isFailure){
+       lastGenerationError=generated.exceptionOrNull()?.message?:"Question generation failed."
+       fallbackNoProgress++
+      }else{
+       val additions=generated.getOrThrow()
+        .filter{it.type in batchTypes.keys&&it.sourceNoteId in noteIds}
+        .filter{candidate->
+         allQuestions.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}&&
+          revisionQuestions.none{QuestionSelector.isSimilarQuestion(it.prompt,candidate.prompt)}
+        }
+        .map{q->
+         StudyQuestion(
+          collectionId=collectionId,
+          noteId=q.sourceNoteId,
+          prompt=q.prompt,
+          choicesJson=JSONArray(q.choices).toString(),
+          correctAnswer=q.answer,
+          explanation=q.explanation,
+          sourceEvidence=q.sourceEvidence,
+          concept=q.concept,
+          difficulty=q.difficulty,
+          type=q.type,
+          packDayKey=dayKey,
+          packRevision=pack.revision
+         )
+        }
+       if(additions.isNotEmpty()){
+        dao.addQuestions(additions)
+        val refreshedBank=dao.getQuestions(collectionId)
+        revisionQuestions=QuestionSelector.freshPackQuestions(
+         refreshedBank,dayKey,pack.revision,enabledTypes
+        ).distinctBy{QuestionSelector.normalize(it.prompt)}
+        selected=QuestionSelector.makePack(
+         revisionQuestions,requested,System.currentTimeMillis(),enabledTypes
+        )
+        fallbackNoProgress=0
+       }else{
+        fallbackNoProgress++
+       }
+      }
+      attempts++
+     }
+    }
+
     if(!QuestionSelector.hasEnabledTypeCoverage(selected,enabledTypes)){
      val formatDetails=targets.entries.joinToString(", "){(type,target)->
       val have=revisionQuestions.count{it.type==type}

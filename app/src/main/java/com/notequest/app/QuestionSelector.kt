@@ -49,6 +49,16 @@ object QuestionSelector {
   }
  }
 
+ fun fallbackTypesForDeficits(
+  targets:Map<String,Int>,
+  currentCounts:Map<String,Int>,
+  enabledTypes:Set<String>
+ ):Set<String>{
+  val typesAtTarget=enabledTypes.filter{(currentCounts[it]?:0)>=(targets[it]?:0)}
+  val fallback=if(typesAtTarget.isNotEmpty())typesAtTarget else enabledTypes.filter{(currentCounts[it]?:0)>0}
+  return fallback.toSet()
+ }
+
  fun makePack(
   bank:List<StudyQuestion>,
   requested:Int,
