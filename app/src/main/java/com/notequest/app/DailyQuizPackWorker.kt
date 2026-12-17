@@ -212,8 +212,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      if(consecutiveNoProgress>=5)break
     }
 
-    val finalDeficits=typeDeficits()
-    if(selected.size<requested||finalDeficits.isNotEmpty()){
+
+    if(!QuestionSelector.hasEnabledTypeCoverage(selected,enabledTypes)){
      val formatDetails=targets.entries.joinToString(", "){(type,target)->
       val have=revisionQuestions.count{it.type==type}
       "$type $have/$target"
@@ -225,19 +225,27 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      }
      update(
       "FAILED",0,
-      "$detail Add more note content or adjust the enabled question types, then retry. Previous daily questions were not reused.",
+      "$detail At least one enabled question format has no valid question yet. Add more suitable note content or adjust the enabled formats, then retry.",
       actual=selected.size
      )
      return@withContext Result.failure()
     }
-    update("WORKING",90,"Checking the new pack and its source notes…",actual=selected.size)
+    if(selected.size<requested){
+     update(
+      "WORKING",90,
+      "Preparing a shorter ${selected.size}-question pack. Every enabled format is represented; the remaining slots could not be filled from these notes.",
+      actual=selected.size
+     )
+    }else{
+     update("WORKING",90,"Checking the new pack and its source notes…",actual=selected.size)
+    }
    }
 
    selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes)
-   if(selected.size!=requested){
+   if(!QuestionSelector.hasEnabledTypeCoverage(selected,enabledTypes)){
     update(
      "FAILED",0,
-     "Final pack validation failed: ${selected.size}/$requested fresh questions are available. No incomplete pack was marked ready.",
+     "Final pack validation failed: there is not at least one valid question for every enabled format.",
      actual=selected.size
     )
     return@withContext Result.failure()
@@ -249,8 +257,14 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     return@withContext Result.failure()
    }
 
+
    val ids=JSONArray(selected.map{it.id}).toString()
-   update("READY",100,"Today's fresh quiz pack is ready from all ${notes.size} saved notes.",ids,selected.size)
+   val readyMessage=if(selected.size<requested){
+    "Today's quiz is ready with ${selected.size} of $requested questions. Every enabled format is included; the remaining slots could not be filled from the current notes."
+   }else{
+    "Today's fresh quiz pack is ready from all ${notes.size} saved notes."
+   }
+   update("READY",100,readyMessage,ids,selected.size)
    Result.success()
   }catch(cancelled:kotlinx.coroutines.CancellationException){
    throw cancelled

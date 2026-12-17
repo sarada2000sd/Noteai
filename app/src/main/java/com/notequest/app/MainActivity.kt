@@ -499,7 +499,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   }else{
    pack.filter{it.type in allowedTypes}
   }
-  if(quizQuestions.size!=ids.size||quizQuestions.size!=dailyPack.requestedCount){
+  if(ids.isEmpty()||quizQuestions.size!=ids.size||quizQuestions.size!=dailyPack.actualCount){
    dao.putDailyQuizPack(dailyPack.copy(
     status="FAILED",progress=0,actualCount=quizQuestions.size,
     message="Some saved questions are missing. Generate today's pack again."
@@ -1197,7 +1197,11 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
        )
        "FAILED"->Text(pack.message,fontSize=10.sp,color=Red,lineHeight=14.sp)
        "READY"->Text(
-        "Mixed questions · Selected formats only · Answers shown after submission",
+        if(pack.actualCount<pack.requestedCount){
+         "Partial pack · ${pack.actualCount}/${pack.requestedCount} questions · All enabled formats represented"
+        }else{
+         "Mixed questions · Selected formats only · Answers shown after submission"
+        },
         color=Muted,fontSize=10.sp,lineHeight=14.sp
        )
       }

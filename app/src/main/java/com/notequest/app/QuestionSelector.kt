@@ -38,6 +38,17 @@ object QuestionSelector {
   it.packDayKey==dayKey&&it.packRevision==revision&&it.type in enabledTypes
  }
 
+ fun hasEnabledTypeCoverage(
+  questions:List<StudyQuestion>,
+  enabledTypes:Set<String>
+ ):Boolean{
+  if(questions.isEmpty()||enabledTypes.isEmpty())return false
+  val uniqueCount=questions.map{normalize(it.prompt)}.distinct().size
+  return uniqueCount==questions.size&&enabledTypes.all{type->
+   questions.any{it.type==type}
+  }
+ }
+
  fun makePack(
   bank:List<StudyQuestion>,
   requested:Int,

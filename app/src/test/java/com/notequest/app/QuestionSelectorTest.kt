@@ -59,6 +59,27 @@ class QuestionSelectorTest {
   assertEquals(enabled,pack.map{it.type}.toSet())
  }
 
+ @Test fun partialPackCanStartWhenEveryEnabledFormatIsRepresented(){
+  val bank=buildList{
+   repeat(7){add(question(it.toLong()+1,"MCQ concept $it","multiple_choice"))}
+   repeat(5){add(question(it.toLong()+101,"True false concept $it","true_false"))}
+   repeat(6){add(question(it.toLong()+201,"Fill blank concept $it","fill_blank"))}
+  }
+  val enabled=setOf("multiple_choice","true_false","fill_blank")
+  val partialPack=QuestionSelector.makePack(bank,20,1_000_000L,enabled)
+  assertEquals(18,partialPack.size)
+  assertTrue(QuestionSelector.hasEnabledTypeCoverage(partialPack,enabled))
+ }
+
+ @Test fun partialPackMustStillIncludeEveryEnabledFormat(){
+  val pack=listOf(
+   question(1,"What is an ECU?","multiple_choice"),
+   question(2,"A thermostat regulates temperature.","true_false")
+  )
+  assertFalse(QuestionSelector.hasEnabledTypeCoverage(pack,setOf("multiple_choice","true_false","fill_blank")))
+  assertFalse(QuestionSelector.hasEnabledTypeCoverage(emptyList(),setOf("multiple_choice")))
+ }
+
  @Test fun questionsCanAppearAgainInLaterPacks(){
   val bank=listOf(question(1,"Define compression ratio."))
   assertEquals(1,QuestionSelector.makePack(bank,20,1_000_000L).size)
