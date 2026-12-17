@@ -30,6 +30,20 @@ fun dailyPackFingerprint(notes:List<StudyNote>,enabledTypes:Set<String>,requeste
  return bytes.joinToString(""){(it.toInt() and 0xff).toString(16).padStart(2,'0')}
 }
 
+fun isDailyPackCandidate(pack:DailyQuizPack?,currentFingerprint:String):Boolean{
+ if(pack!=null&&pack.status in setOf("QUEUED","WORKING"))return false
+ return pack==null||
+  pack.sourceFingerprint!=currentFingerprint||
+  pack.status in setOf("FAILED","STALE")
+}
+
+fun dailyPackSourceMatches(
+ expectedFingerprint:String,
+ notes:List<StudyNote>,
+ enabledTypes:Set<String>,
+ requestedCount:Int
+):Boolean = expectedFingerprint==dailyPackFingerprint(notes,enabledTypes,requestedCount)
+
 class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
  override suspend fun doWork():Result=withContext(Dispatchers.IO){
   val collectionId=inputData.getLong(KEY_COLLECTION_ID,-1L)
@@ -78,7 +92,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    }
 
    val fingerprint=dailyPackFingerprint(notes,enabledTypes,pack.requestedCount)
-   if(pack.sourceFingerprint.isNotBlank()&&pack.sourceFingerprint!=fingerprint){
+   if(pack.sourceFingerprint.isNotBlank()&&!dailyPackSourceMatches(pack.sourceFingerprint,notes,enabledTypes,pack.requestedCount)){
     update("STALE",0,"New notes were added. Tap Today Quiz Pack again to rebuild from all notes.")
     return@withContext Result.failure()
    }
@@ -182,8 +196,12 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
       if(additions.isNotEmpty()){
        dao.addQuestions(additions)
-       revisionQuestions=(revisionQuestions+additions)
-        .distinctBy{QuestionSelector.normalize(it.prompt)}
+       val refreshedBank=dao.getQuestions(collectionId)
+       revisionQuestions=(if(pack.freshGeneration){
+        QuestionSelector.freshPackQuestions(refreshedBank,dayKey,pack.revision,enabledTypes)
+       }else{
+        refreshedBank.filter{it.type in enabledTypes}
+       }).distinctBy{QuestionSelector.normalize(it.prompt)}
        selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes)
        consecutiveNoProgress=0
       }else{
@@ -226,7 +244,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    }
 
    val latestNotes=dao.getNotes(collectionId).filter{it.analysisComplete&&it.fullText.isNotBlank()}
-   if(noteSetFingerprint(latestNotes)!=fingerprint){
+   if(!dailyPackSourceMatches(fingerprint,latestNotes,enabledTypes,requested)){
     update("STALE",0,"Notes changed during generation. Tap Today Quiz Pack again to build from the latest notes.")
     return@withContext Result.failure()
    }

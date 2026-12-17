@@ -179,8 +179,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val dailyPackCandidates=eligibleDailyCollections.filter{collection->
   val pack=dailyPackMap[collection.id]
   val latestFingerprint=noteFingerprints[collection.id].orEmpty()
-  pack?.status !in setOf("QUEUED","WORKING")&&
-   (pack==null||pack.sourceFingerprint!=latestFingerprint||pack.status in setOf("FAILED","STALE"))
+  isDailyPackCandidate(pack,latestFingerprint)
  }
  val dailyPackRunning=eligibleDailyCollections.any{collection->
   dailyPackMap[collection.id]?.status in setOf("QUEUED","WORKING")
@@ -301,7 +300,6 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  }
 
  fun buildTodayQuizPacks(){
-  if(dailyPackRunning){toast="Today's quiz packs are already being prepared.";return}
   scope.launch{
    var scheduled=0
    val freshCollections=dao.getCollections()
@@ -313,9 +311,9 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     val request=router.questionCount()
     val fingerprint=dailyPackFingerprint(sourceNotes,types,request)
     val existingToday=dao.getDailyQuizPack(collection.id,currentDay)
+    if(!isDailyPackCandidate(existingToday,fingerprint))continue
     val latest=dao.getLatestDailyQuizPack(collection.id)
     val sourceChanged=latest==null||latest.sourceFingerprint!=fingerprint
-    if(existingToday?.sourceFingerprint==fingerprint&&existingToday.status in setOf("READY","QUEUED","WORKING"))continue
 
     val revision=when{
      latest==null->1
@@ -346,7 +344,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     DailyQuizPackWorker.schedule(activity,collection.id,currentDay)
     scheduled++
    }
-   if(scheduled==0)toast="All current chats already have today's packs. Add a new note or update quiz settings to prepare a new set."
+   if(scheduled==0)toast="No additional chat packs need preparing. Existing work may still be running, or all current packs are up to date."
    else toast=if(scheduled==1)"Preparing today's quiz for 1 chat…" else "Preparing today's quizzes for $scheduled chats…"
   }
  }
@@ -769,16 +767,17 @@ private val QUESTION_TYPE_OPTIONS=listOf(
  Card(modifier=Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(18.dp)){
   Column(Modifier.padding(13.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
    Button(
-    onClick=onBuild,enabled=candidateCount>0&&!running,
+    onClick=onBuild,enabled=candidateCount>0,
     modifier=Modifier.fillMaxWidth().height(52.dp),
     colors=ButtonDefaults.buttonColors(containerColor=Green,contentColor=Ink,disabledContainerColor=if(readyCount>0)Green.copy(alpha=.24f) else Panel2,disabledContentColor=Muted),
     shape=RoundedCornerShape(18.dp)
    ){
     Icon(if(running)Icons.Default.Sync else Icons.Default.CalendarToday,null)
     Text(when{
-     running->"  BUILDING TODAY'S PACK"
-     candidateCount>0&&failure.isNotBlank()->"  RETRY TODAY QUIZ PACK"
+     candidateCount>0&&failure.isNotBlank()->"  RETRY UPDATED QUIZ PACKS"
+     candidateCount>0&&running->"  BUILD NEW CHAT PACK"
      candidateCount>0->"  TODAY QUIZ PACK"
+     running->"  BUILDING TODAY'S PACK"
      totalEligible>0->"  TODAY'S PACKS READY"
      else->"  TODAY QUIZ PACK"
     },fontWeight=FontWeight.ExtraBold,letterSpacing=.8.sp)
@@ -790,9 +789,10 @@ private val QUESTION_TYPE_OPTIONS=listOf(
       Spacer(Modifier.weight(1f))
       Text("$readyCount / $totalEligible chats ready",fontSize=10.sp,color=Muted)
      }
+     if(candidateCount>0)Text("$candidateCount additional chat(s) have new notes ready for a separate pack.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
      LinearProgressIndicator(progress={progress.coerceIn(0,100)/100f},modifier=Modifier.fillMaxWidth(),color=Green,trackColor=Panel2)
     }
-    candidateCount>0->Text("$candidateCount chat(s) have new or unfinished daily packs. Adding a new note unlocks a fresh set for that chat.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
+    candidateCount>0->Text("$candidateCount chat(s) have new or unfinished daily packs. Only those chat packs will be prepared.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
     totalEligible>0->Text("All $totalEligible eligible chat pack(s) are ready for today. New chats with completed notes can be added later.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
     else->Text("Add a completed note to a chat to enable today's quiz pack.",fontSize=10.sp,color=Muted,lineHeight=14.sp)
    }
