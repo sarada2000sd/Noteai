@@ -219,7 +219,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      update(
       "WORKING",
       (18+(quotaAttempts.toFloat()/quotaAttemptLimit*46f).toInt()).coerceAtMost(65),
-      "Balancing question formats · \${selected.size}/$requested ready…",
+      "Balancing question formats · ${selected.size}/$requested ready…",
       actual=selected.size
      )
      val added=generateBatch(batchTypes,"quota")
@@ -246,7 +246,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      update(
       "WORKING",
       (66+(coverageAttempts.toFloat()/coverageLimit.coerceAtLeast(1)*12f).toInt()).coerceAtMost(80),
-      "Ensuring every selected question format is included · \${selected.size}/$requested ready…",
+      "Ensuring every selected question format is included · ${selected.size}/$requested ready…",
       actual=selected.size
      )
      val added=generateBatch(mapOf(type to 1),"coverage")
@@ -275,7 +275,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      update(
       "WORKING",
       (80+(fillAttempts.toFloat()/fillAttemptLimit*10f).toInt()).coerceAtMost(90),
-      "Creating varied questions to fill the remaining \${remaining} slot(s) · \${selected.size}/$requested ready…",
+      "Creating varied questions to fill the remaining ${remaining} slot(s) · ${selected.size}/$requested ready…",
       actual=selected.size
      )
      val added=generateBatch(batchTypes,"fill")
@@ -290,7 +290,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      val reason=if(lastGenerationError.isNotBlank()&&generationCalls==0){
       "Gemini request failed: $lastGenerationError"
      }else{
-      "Only \${selected.size} of $requested valid questions could be generated. Format coverage: $formatDetails."
+      "Only ${selected.size} of $requested valid questions could be generated. Format coverage: $formatDetails."
      }
      update(
       "FAILED",0,
@@ -306,7 +306,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    if(selected.size!=requested||!QuestionSelector.hasEnabledTypeCoverage(selected,enabledTypes)){
     update(
      "FAILED",0,
-     "Final validation found \${selected.size}/$requested questions. No incomplete pack was marked ready.",
+     "Final validation found ${selected.size}/$requested questions. No incomplete pack was marked ready.",
      actual=selected.size
     )
     return@withContext Result.failure()
@@ -320,7 +320,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
 
    val ids=JSONArray(selected.map{it.id}).toString()
-   update("READY",100,"Today's complete $requested-question pack is ready from all \${notes.size} saved notes.",ids,requested)
+   update("READY",100,"Today's complete $requested-question pack is ready from all ${notes.size} saved notes.",ids,requested)
    Result.success()
   }catch(cancelled:kotlinx.coroutines.CancellationException){
    throw cancelled
