@@ -133,6 +133,23 @@ class QuestionSelectorTest {
   assertEquals(6,targets["true_false"])
  }
 
+ @Test fun generationBatchAddsOneCandidateBufferPerEnabledType(){
+  val targets=QuestionSelector.oversampleTargets(
+   mapOf("multiple_choice" to 2,"true_false" to 1,"fill_blank" to 1),1
+  )
+  assertEquals(7,targets.values.sum())
+  assertEquals(3,targets["multiple_choice"])
+  assertEquals(2,targets["true_false"])
+  assertEquals(2,targets["fill_blank"])
+ }
+
+ @Test fun generationBatchCanDisableCandidateBuffer(){
+  assertEquals(
+   mapOf("multiple_choice" to 2),
+   QuestionSelector.oversampleTargets(mapOf("multiple_choice" to 2),0)
+  )
+ }
+
  @Test fun batchTargetsNeverExceedMissingFormatCounts(){
   val deficits=mapOf("multiple_choice" to 5,"true_false" to 3,"fill_blank" to 2)
   val batch=QuestionSelector.batchTargets(deficits,6)

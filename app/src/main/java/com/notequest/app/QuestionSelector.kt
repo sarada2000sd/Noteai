@@ -13,6 +13,11 @@ object QuestionSelector {
   return types.mapIndexed{index,type->type to (base+if(index<remainder)1 else 0)}.toMap()
  }
 
+ fun oversampleTargets(required:Map<String,Int>,extraPerType:Int=1):Map<String,Int>{
+  if(extraPerType<=0)return required.filterValues{it>0}
+  return required.filterValues{it>0}.mapValues{(_,count)->count+extraPerType}
+ }
+
  fun batchTargets(deficits:Map<String,Int>,maxBatch:Int):Map<String,Int>{
   if(maxBatch<=0)return emptyMap()
   val limits=deficits.filterValues{it>0}.toSortedMap()

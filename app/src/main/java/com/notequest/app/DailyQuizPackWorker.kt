@@ -143,7 +143,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      phase:String
     ):Int{
      if(typeCounts.isEmpty())return 0
-     val batchCount=typeCounts.values.sum()
+     val generationTargets=QuestionSelector.oversampleTargets(typeCounts,1)
+     val batchCount=generationTargets.values.sum()
      val historyToAvoid=if(pack.freshGeneration)revisionQuestions else allQuestions
      val excludedPrompts=(historyToAvoid.map{it.prompt}+revisionQuestions.map{it.prompt})
       .distinct().takeLast(80)
@@ -154,7 +155,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
       count=batchCount,
       enabledTypes=typeCounts.keys,
       excludedPrompts=excludedPrompts,
-      requestedTypeCounts=typeCounts,
+      requestedTypeCounts=generationTargets,
       validSourceNoteIds=noteIds
      )
      generationCalls++
