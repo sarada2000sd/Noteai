@@ -80,6 +80,22 @@ class QuestionSelectorTest {
   assertEquals(setOf("multiple_choice","true_false"),QuestionSelector.fallbackTypesForDeficits(targets,counts,enabled))
  }
 
+ @Test fun freshGenerationMayRevisitHistoricalFactsButNotCurrentPackPrompts(){
+  val current=question(1,"What is the purpose of the cooling system?","multiple_choice")
+  val previous=question(2,"What is the main purpose of the cooling system?","multiple_choice")
+  val candidate="Explain how the cooling system prevents overheating."
+  assertTrue(QuestionSelector.isCandidatePromptAllowed(candidate,listOf(current),listOf(previous),true))
+  assertFalse(QuestionSelector.isCandidatePromptAllowed(candidate,listOf(current),listOf(previous),false))
+ }
+
+ @Test fun exactOrNearIdenticalPromptIsRejectedWithinCurrentPack(){
+  val current=question(1,"What is the purpose of the cooling system?","multiple_choice")
+  assertFalse(QuestionSelector.isCandidatePromptAllowed(
+   "What is the purpose of the cooling system?",
+   listOf(current),emptyList(),true
+  ))
+ }
+
  @Test fun partialPackCanStartWhenEveryEnabledFormatIsRepresented(){
   val bank=buildList{
    repeat(7){add(question(it.toLong()+1,"MCQ concept $it","multiple_choice"))}

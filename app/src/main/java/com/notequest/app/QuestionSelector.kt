@@ -156,6 +156,16 @@ object QuestionSelector {
   return union.isNotEmpty()&&(x intersect y).size.toDouble()/union.size>=0.88
  }
 
+ fun isCandidatePromptAllowed(
+  prompt:String,
+  currentRevision:List<StudyQuestion>,
+  historicalQuestions:List<StudyQuestion>,
+  freshGeneration:Boolean
+ ):Boolean{
+  val comparison=if(freshGeneration)currentRevision else historicalQuestions
+  return comparison.none{isSimilarQuestion(prompt,it.prompt)}
+ }
+
  fun choices(json:String):List<String> = try{
   val array=JSONArray(json)
   (0 until array.length()).map{array.optString(it)}
