@@ -563,7 +563,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   Column(Modifier.fillMaxSize().padding(padding)){
    if(page !in listOf("QuizRun","Results","NoteDetail")){
     Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically){
-     Box(Modifier.size(36.dp).background(Color.White,RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center){Image(painterResource(com.notequest.app.R.drawable.ic_notequest_foreground),contentDescription="NoteQuest logo",modifier=Modifier.size(30.dp))}
+     Box(Modifier.size(36.dp).background(Color.White,RoundedCornerShape(11.dp)),contentAlignment=Alignment.Center){Image(painterResource(com.notequest.app.R.drawable.notequest_logo),contentDescription="NoteQuest logo",modifier=Modifier.size(34.dp),contentScale=androidx.compose.ui.layout.ContentScale.Fit)}
      Column(Modifier.padding(start=10.dp)){Text("NOTEQUEST",fontSize=14.sp,fontWeight=FontWeight.Black,letterSpacing=2.sp,color=White);Text("Your personal study space",fontSize=10.sp,color=Muted)}
      Spacer(Modifier.weight(1f));Box(Modifier.size(8.dp).background(Yellow,CircleShape))
     }
