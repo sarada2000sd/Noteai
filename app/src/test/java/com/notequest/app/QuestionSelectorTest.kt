@@ -118,7 +118,9 @@ class QuestionSelectorTest {
 
  @Test fun historicalQuestionsAreNotEligibleForNewDailyPacks(){
   val previous=question(1,"Define compression ratio.")
+   .copy(packDayKey="2026-12-18",packRevision=1)
   val generated=question(2,"Explain how the camshaft controls valve timing.")
+   .copy(packDayKey="2026-12-19",packRevision=1)
   val eligible=QuestionSelector.freshPackQuestions(
    listOf(previous,generated),"2026-12-19",1,setOf("multiple_choice")
   )
