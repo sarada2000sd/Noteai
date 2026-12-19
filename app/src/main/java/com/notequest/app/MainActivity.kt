@@ -321,12 +321,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
      existingToday!=null->existingToday.revision.coerceAtLeast(1)
      else->latest.revision.coerceAtLeast(1)
     }
-    val freshGeneration=when{
-     sourceChanged->true
-     existingToday!=null->existingToday.freshGeneration
-     latest?.freshGeneration==true&&latest.status!="READY"->true
-     else->false
-    }
+    // Daily packs always come from the saved source notes; the bank is history only.
+    val freshGeneration=true
     dao.putDailyQuizPack(
      DailyQuizPack(
       collectionId=collection.id,
