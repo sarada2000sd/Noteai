@@ -167,8 +167,8 @@ object QuestionSelector {
   historicalQuestions:List<StudyQuestion>,
   freshGeneration:Boolean
  ):Boolean{
-  val comparison=if(freshGeneration)currentRevision else historicalQuestions
-  return comparison.none{isSimilarQuestion(prompt,it.prompt)}
+  // A new pack must never repeat an earlier question, across days or note revisions.
+  return (currentRevision+historicalQuestions).none{isSimilarQuestion(prompt,it.prompt)}
  }
 
  fun choices(json:String):List<String> = try{
