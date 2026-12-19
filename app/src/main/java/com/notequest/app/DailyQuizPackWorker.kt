@@ -103,11 +103,10 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
    val requested=pack.requestedCount.coerceIn(5,40)
    val allQuestions=dao.getQuestions(collectionId)
-   var revisionQuestions=(if(pack.freshGeneration){
-    QuestionSelector.freshPackQuestions(allQuestions,dayKey,pack.revision,enabledTypes)
-   }else{
-    allQuestions.filter{it.type in enabledTypes}
-   }).distinctBy{QuestionSelector.normalize(it.prompt)}
+   // New daily packs are generated from saved note text, never from the historical bank.
+   var revisionQuestions=QuestionSelector.freshPackQuestions(
+    allQuestions,dayKey,pack.revision,enabledTypes
+   ).distinctBy{QuestionSelector.normalize(it.prompt)}
    val targets=QuestionSelector.typeTargets(requested,enabledTypes)
 
    fun typeDeficits():Map<String,Int>{
@@ -120,7 +119,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    if(selected.size<requested||typeDeficits().isNotEmpty()){
     update(
      "WORKING",15,
-     if(pack.freshGeneration)"Preparing a brand-new question set from all saved notes…" else "Filling missing formats from the saved question bank…",
+     "Generating a completely new question set from all saved notes…",
      actual=selected.size
     )
     val apiKey=LocalVault(applicationContext).read()
@@ -145,9 +144,9 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      if(typeCounts.isEmpty())return 0
      val generationTargets=QuestionSelector.oversampleTargets(typeCounts,1)
      val batchCount=generationTargets.values.sum()
-     val historyToAvoid=if(pack.freshGeneration)revisionQuestions else allQuestions
-     val excludedPrompts=(historyToAvoid.map{it.prompt}+revisionQuestions.map{it.prompt})
-      .distinct().takeLast(80)
+     // Avoid all previously generated questions, not just prompts in today's pack.
+     val excludedPrompts=(allQuestions.map{it.prompt}+revisionQuestions.map{it.prompt})
+      .distinct().takeLast(180)
      val generated=client.generateQuestions(
       collectionId=collectionId,
       noteId=notes.last().id,
@@ -168,7 +167,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
       .filter{it.type in typeCounts.keys&&it.sourceNoteId in noteIds}
       .filter{candidate->
        QuestionSelector.isCandidatePromptAllowed(
-        candidate.prompt,revisionQuestions,allQuestions,pack.freshGeneration
+        candidate.prompt,revisionQuestions,allQuestions,true
        )
       }
       .map{q->
@@ -191,11 +190,9 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      if(additions.isEmpty())return 0
      dao.addQuestions(additions)
      val refreshedBank=dao.getQuestions(collectionId)
-     revisionQuestions=(if(pack.freshGeneration){
-      QuestionSelector.freshPackQuestions(refreshedBank,dayKey,pack.revision,enabledTypes)
-     }else{
-      refreshedBank.filter{it.type in enabledTypes}
-     }).distinctBy{QuestionSelector.normalize(it.prompt)}
+     revisionQuestions=QuestionSelector.freshPackQuestions(
+      refreshedBank,dayKey,pack.revision,enabledTypes
+     ).distinctBy{QuestionSelector.normalize(it.prompt)}
      selected=QuestionSelector.makePack(
       revisionQuestions,requested,System.currentTimeMillis(),enabledTypes
      )
@@ -320,7 +317,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
 
    val ids=JSONArray(selected.map{it.id}).toString()
-   update("READY",100,"Today's complete $requested-question pack is ready from all ${notes.size} saved notes.",ids,requested)
+   update("READY",100,"Today's complete $requested-question pack contains newly generated questions from all ${notes.size} saved notes.",ids,requested)
    Result.success()
   }catch(cancelled:kotlinx.coroutines.CancellationException){
    throw cancelled
