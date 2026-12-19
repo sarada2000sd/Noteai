@@ -80,10 +80,10 @@ class QuestionSelectorTest {
   assertEquals(setOf("multiple_choice","true_false"),QuestionSelector.fallbackTypesForDeficits(targets,counts,enabled))
  }
 
- @Test fun freshGenerationMayRevisitHistoricalPromptsButNotCurrentPackPrompts(){
+ @Test fun newGenerationRejectsPromptsFromHistoricalPacks(){
   val previous=question(2,"What is the purpose of the cooling system?","multiple_choice")
   val candidate="What is the purpose of the cooling system?"
-  assertTrue(QuestionSelector.isCandidatePromptAllowed(candidate,emptyList(),listOf(previous),true))
+  assertFalse(QuestionSelector.isCandidatePromptAllowed(candidate,emptyList(),listOf(previous),true))
   assertFalse(QuestionSelector.isCandidatePromptAllowed(candidate,emptyList(),listOf(previous),false))
  }
 
@@ -116,10 +116,13 @@ class QuestionSelectorTest {
   assertFalse(QuestionSelector.hasEnabledTypeCoverage(emptyList(),setOf("multiple_choice")))
  }
 
- @Test fun questionsCanAppearAgainInLaterPacks(){
-  val bank=listOf(question(1,"Define compression ratio."))
-  assertEquals(1,QuestionSelector.makePack(bank,20,1_000_000L).size)
-  assertEquals(1,QuestionSelector.makePack(bank,20,2_000_000L).size)
+ @Test fun historicalQuestionsAreNotEligibleForNewDailyPacks(){
+  val previous=question(1,"Define compression ratio.")
+  val generated=question(2,"Explain how the camshaft controls valve timing.")
+  val eligible=QuestionSelector.freshPackQuestions(
+   listOf(previous,generated),"2026-12-19",1,setOf("multiple_choice")
+  )
+  assertEquals(listOf(2L),eligible.map{it.id})
  }
 
 
