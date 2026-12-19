@@ -7,7 +7,7 @@ plugins {
 android {
  namespace="com.notequest.app"
  compileSdk=35
- defaultConfig { applicationId="com.notequest.app"; minSdk=26; targetSdk=35; versionCode=9; versionName="1.1.7" }
+ defaultConfig { applicationId="com.notequest.app"; minSdk=26; targetSdk=35; versionCode=10; versionName="1.1.8" }
  compileOptions {
   sourceCompatibility=JavaVersion.VERSION_17
   targetCompatibility=JavaVersion.VERSION_17
