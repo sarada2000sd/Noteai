@@ -95,6 +95,32 @@ class QuestionSelectorTest {
   ))
  }
 
+ @Test fun nearIdenticalWordingIsRejectedButMinorTopicChangeIsAllowed(){
+  assertTrue(QuestionSelector.isSimilarQuestion(
+   "What is the main function of the cooling system?",
+   "What is the main function of a cooling system?"
+  ))
+  assertFalse(QuestionSelector.isSimilarQuestion(
+   "What is the main function of the cooling system?",
+   "How does the cooling system remove heat from the engine?"
+  ))
+ }
+
+ @Test fun differentAnglesOnSameFactAreAllowedAcrossHistoricalPacks(){
+  val previous=question(1,"What is the main function of the cooling system?","multiple_choice")
+  assertTrue(QuestionSelector.isCandidatePromptAllowed(
+   "How does the cooling system remove heat from the engine?",
+   emptyList(),listOf(previous),true
+  ))
+ }
+
+ @Test fun sameShortMeaningfulPromptIsRejectedWithDifferentQuestionWords(){
+  assertTrue(QuestionSelector.isSimilarQuestion(
+   "What does an alternator do?",
+   "Describe the alternator."
+  ))
+ }
+
  @Test fun partialPackCanStartWhenEveryEnabledFormatIsRepresented(){
   val bank=buildList{
    repeat(7){add(question(it.toLong()+1,"MCQ concept $it","multiple_choice"))}
