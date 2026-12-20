@@ -284,10 +284,10 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
       val have=revisionQuestions.count{it.type==type}
       "$type $have/$target"
      }
-     val reason=if(lastGenerationError.isNotBlank()&&generationCalls==0){
-      "Gemini request failed: $lastGenerationError"
+     val reason=if(lastGenerationError.isNotBlank()){
+      "Gemini generation error: $lastGenerationError. Only ${selected.size} of $requested valid questions were prepared. Format coverage: $formatDetails."
      }else{
-      "Only ${selected.size} of $requested valid questions could be generated. Format coverage: $formatDetails."
+      "Only ${selected.size} of $requested valid questions could be generated. Gemini returned too few questions that passed source and answer validation. Format coverage: $formatDetails."
      }
      update(
       "FAILED",0,
