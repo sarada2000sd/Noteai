@@ -154,11 +154,22 @@ object QuestionSelector {
   .trim().replace(Regex("\\s+")," ")
 
  fun isSimilarQuestion(a:String,b:String):Boolean{
-  val x=normalize(a).split(" ").filter{it.length>2}.toSet()
-  val y=normalize(b).split(" ").filter{it.length>2}.toSet()
-  if(x.isEmpty()||y.isEmpty())return normalize(a)==normalize(b)
-  val union=x union y
-  return union.isNotEmpty()&&(x intersect y).size.toDouble()/union.size>=0.88
+  val left=normalize(a)
+  val right=normalize(b)
+  if(left==right)return true
+  val stopWords=setOf(
+   "a","an","the","is","are","was","were","be","been","being","do","does","did",
+   "what","which","who","when","where","why","how","can","could","would","should",
+   "of","in","on","at","to","for","from","with","by","and","or","as","about",
+   "explain","describe","define","state","name","give","identify","tell"
+  )
+  val x=left.split(" ").filter{it.length>1&&it !in stopWords}.toSet()
+  val y=right.split(" ").filter{it.length>1&&it !in stopWords}.toSet()
+  if(x.isEmpty()||y.isEmpty())return false
+  if(x.size<=2||y.size<=2)return x==y
+  val overlap=(x intersect y).size
+  val union=(x union y).size
+  return overlap>=3&&overlap.toDouble()/union>=0.82
  }
 
  fun isCandidatePromptAllowed(
@@ -167,7 +178,7 @@ object QuestionSelector {
   historicalQuestions:List<StudyQuestion>,
   freshGeneration:Boolean
  ):Boolean{
-  // A new pack must never repeat an earlier question, across days or note revisions.
+  // Block repeated wording, while allowing new questions about the same source facts.
   return (currentRevision+historicalQuestions).none{isSimilarQuestion(prompt,it.prompt)}
  }
 
