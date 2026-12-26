@@ -10,6 +10,7 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -17,6 +18,11 @@ private fun readQuestionIds(json:String):List<Long> = try{
  val array=JSONArray(json)
  (0 until array.length()).map{array.optLong(it)}.filter{it>0L}
 }catch(_:Exception){emptyList()}
+
+private fun readAnsweredQuestionIds(json:String):Set<Long> = try{
+ val answers=JSONObject(json)
+ answers.keys().asSequence().mapNotNull{it.toLongOrNull()}.toSet()
+}catch(_:Exception){emptySet()}
 
 fun noteSetFingerprint(notes:List<StudyNote>):String{
  val source=notes
@@ -113,9 +119,13 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    val previousPacks=dao.getDailyQuizPacksForCollection(collectionId).filter{it.dayKey!=dayKey&&it.status=="READY"}
    val completedQuestionIds=dao.getCompletedSessions(collectionId)
     .flatMap{readQuestionIds(it.questionIdsJson)}.toSet()
+   // In an interrupted quiz, answered questions are already attempted; only unanswered ones roll forward.
+   val answeredInOpenSessions=dao.getOpenSessions(collectionId)
+    .flatMap{readAnsweredQuestionIds(it.answersJson)}.toSet()
+   val alreadyAttemptedIds=completedQuestionIds+answeredInOpenSessions
    val pendingQuestionIds=(previousPacks.flatMap{readQuestionIds(it.questionIdsJson)}+
     allQuestions.filter{it.packDayKey==dayKey&&it.packRevision!=pack.revision}.map{it.id})
-    .filter{it !in completedQuestionIds}.toSet()
+    .filter{it !in alreadyAttemptedIds}.toSet()
    var revisionQuestions=allQuestions.filter{it.type in enabledTypes}
     .distinctBy{QuestionSelector.normalize(it.prompt)}
    var freshQuestions=QuestionSelector.freshPackQuestions(allQuestions,dayKey,pack.revision,enabledTypes)
