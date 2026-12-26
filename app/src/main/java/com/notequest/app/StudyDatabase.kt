@@ -126,6 +126,7 @@ interface StudyDao {
  @Insert suspend fun restoreDailyQuizPacks(items:List<DailyQuizPack>)
  @Query("SELECT * FROM quiz_sessions WHERE submittedAt>0 ORDER BY submittedAt DESC") fun observeCompletedSessions():Flow<List<QuizSession>>
  @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND submittedAt>0 ORDER BY submittedAt DESC") suspend fun getCompletedSessions(collectionId:Long):List<QuizSession>
+ @Query("SELECT * FROM quiz_sessions WHERE collectionId=:collectionId AND submittedAt=0") suspend fun getOpenSessions(collectionId:Long):List<QuizSession>
  @Query("SELECT COUNT(*) FROM notes") fun noteCount():Flow<Int>
  @Query("SELECT COUNT(*) FROM questions") fun questionCount():Flow<Int>
  @Query("SELECT COUNT(*) FROM quiz_sessions WHERE submittedAt>0") fun quizCount():Flow<Int>
