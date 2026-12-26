@@ -19,6 +19,27 @@ class QuestionSelectorTest {
   timesShown=shown,timesCorrect=correct
  )
 
+ @Test fun rollingPackKeepsSeventyThirtyStyleMixWhenBothStylesExist(){
+  val bank=buildList{
+   repeat(14){add(question(it.toLong()+1,"Direct recall concept $it.").copy(questionStyle="direct"))}
+   repeat(6){add(question(it.toLong()+101,"Application example concept $it.").copy(questionStyle="application"))}
+  }
+  val pack=QuestionSelector.makePack(bank,20,1_000_000L)
+  assertEquals(20,pack.size)
+  assertEquals(14,pack.count{it.questionStyle=="direct"})
+  assertEquals(6,pack.count{it.questionStyle=="application"})
+ }
+
+ @Test fun unavailableApplicationSlotsFallBackToDirectQuestions(){
+  val bank=buildList{
+   repeat(18){add(question(it.toLong()+1,"Direct recall concept $it.").copy(questionStyle="direct"))}
+   repeat(2){add(question(it.toLong()+101,"Application example concept $it.").copy(questionStyle="application"))}
+  }
+  val pack=QuestionSelector.makePack(bank,20,1_000_000L)
+  assertEquals(20,pack.size)
+  assertEquals(2,pack.count{it.questionStyle=="application"})
+ }
+
  @Test fun packFillsRequestedCountWhenEnoughDistinctQuestionsExist(){
   val bank=(1L..24L).map{question(it,"Explain engine system concept number $it.")}
   val pack=QuestionSelector.makePack(bank,20,1_000_000L)
