@@ -19,9 +19,19 @@ private fun readQuestionIds(json:String):List<Long> = try{
  (0 until array.length()).map{array.optLong(it)}.filter{it>0L}
 }catch(_:Exception){emptyList()}
 
-private fun readAnsweredQuestionIds(json:String):Set<Long> = try{
+private fun readAnsweredQuestionIds(json:String,questions:List<StudyQuestion>):Set<Long> = try{
  val answers=JSONObject(json)
- answers.keys().asSequence().mapNotNull{it.toLongOrNull()}.toSet()
+ answers.keys().asSequence().mapNotNull{key->
+  val id=key.toLongOrNull()?:return@mapNotNull null
+  val question=questions.firstOrNull{it.id==id}?:return@mapNotNull null
+  val value=answers.optString(key)
+  val complete=if(question.type=="word_order"){
+   val selected=value.split(",").mapNotNull{it.toIntOrNull()}
+   val total=QuestionSelector.choices(question.choicesJson).size
+   total>0&&selected.size==total
+  }else value.isNotBlank()
+  id.takeIf{complete}
+ }.toSet()
 }catch(_:Exception){emptySet()}
 
 fun noteSetFingerprint(notes:List<StudyNote>):String{
@@ -121,7 +131,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     .flatMap{readQuestionIds(it.questionIdsJson)}.toSet()
    // In an interrupted quiz, answered questions are already attempted; only unanswered ones roll forward.
    val answeredInOpenSessions=dao.getOpenSessions(collectionId)
-    .flatMap{readAnsweredQuestionIds(it.answersJson)}.toSet()
+    .flatMap{readAnsweredQuestionIds(it.answersJson,allQuestions)}.toSet()
    val alreadyAttemptedIds=completedQuestionIds+answeredInOpenSessions
    val pendingQuestionIds=(previousPacks.flatMap{readQuestionIds(it.questionIdsJson)}+
     allQuestions.filter{it.packDayKey==dayKey&&it.packRevision!=pack.revision}.map{it.id})
