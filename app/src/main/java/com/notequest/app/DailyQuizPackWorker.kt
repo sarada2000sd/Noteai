@@ -117,27 +117,29 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     .filter{it !in completedQuestionIds}.toSet()
    var revisionQuestions=allQuestions.filter{it.type in enabledTypes}
     .distinctBy{QuestionSelector.normalize(it.prompt)}
+   var freshQuestions=QuestionSelector.freshPackQuestions(allQuestions,dayKey,pack.revision,enabledTypes)
+    .distinctBy{QuestionSelector.normalize(it.prompt)}
    val targets=QuestionSelector.typeTargets(requested,enabledTypes)
 
    fun typeDeficits():Map<String,Int>{
-    val counts=revisionQuestions.groupingBy{it.type}.eachCount()
+    val counts=freshQuestions.groupingBy{it.type}.eachCount()
     return targets.mapValues{(type,target)->(target-(counts[type]?:0)).coerceAtLeast(0)}
      .filterValues{it>0}
    }
 
    var selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes,pendingQuestionIds)
-   if(selected.size<requested){
+   if(freshQuestions.size<requested){
     update(
      "WORKING",15,
      "Generating a completely new question set from all saved notes…",
      actual=selected.size
     )
     val apiKey=LocalVault(applicationContext).read()
-    if(apiKey.isBlank()){
-     update("FAILED",0,"Add your Gemini API key in Settings to generate today's fresh questions.",actual=selected.size)
+    if(apiKey.isBlank()&&selected.size<requested){
+     update("FAILED",0,"Add your Gemini API key in Settings. The saved rolling question pool does not yet contain enough questions for the requested pack.",actual=selected.size)
      return@withContext Result.failure()
     }
-
+    if(apiKey.isNotBlank()){
     val noteIds=notes.map{it.id}.toSet()
     val combinedSource=notes.joinToString("\n\n") { note->
      "[SOURCE_NOTE_ID: ${note.id} | NOTE_TITLE: ${note.title}]\n${note.fullText}"
@@ -207,6 +209,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      val refreshedBank=dao.getQuestions(collectionId)
      revisionQuestions=refreshedBank.filter{it.type in enabledTypes}
       .distinctBy{QuestionSelector.normalize(it.prompt)}
+     freshQuestions=QuestionSelector.freshPackQuestions(refreshedBank,dayKey,pack.revision,enabledTypes)
+      .distinctBy{QuestionSelector.normalize(it.prompt)}
      selected=QuestionSelector.makePack(
       revisionQuestions,requested,System.currentTimeMillis(),enabledTypes,pendingQuestionIds
      )
@@ -219,7 +223,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     var quotaAttempts=0
     var consecutiveQuotaMisses=0
     while(
-     selected.size<requested&&
+     freshQuestions.size<requested&&
       typeDeficits().isNotEmpty()&&
       quotaAttempts<quotaAttemptLimit&&
       consecutiveQuotaMisses<4
@@ -230,7 +234,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      update(
       "WORKING",
       (18+(quotaAttempts.toFloat()/quotaAttemptLimit*46f).toInt()).coerceAtMost(65),
-      "Balancing question formats · ${selected.size}/$requested ready…",
+      "Generating fresh questions · ${freshQuestions.size}/$requested ready…",
       actual=selected.size
      )
      val added=generateBatch(batchTypes,"quota")
@@ -247,14 +251,14 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     var fillAttempts=0
     var consecutiveFillMisses=0
     while(
-     selected.size<requested&&
+     freshQuestions.size<requested&&
       fillAttempts<fillAttemptLimit&&
       consecutiveFillMisses<5
     ){
-     val counts=revisionQuestions.groupingBy{it.type}.eachCount()
+     val counts=freshQuestions.groupingBy{it.type}.eachCount()
      val refillTypes=QuestionSelector.fallbackTypesForDeficits(targets,counts,enabledTypes)
       .ifEmpty{enabledTypes}
-     val remaining=requested-selected.size
+     val remaining=requested-freshQuestions.size
      val refillTargets=QuestionSelector.typeTargets(remaining,refillTypes)
      val batchTypes=QuestionSelector.batchTargets(refillTargets,minOf(batchSize,remaining))
      if(batchTypes.isEmpty())break
@@ -262,7 +266,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      update(
       "WORKING",
       (80+(fillAttempts.toFloat()/fillAttemptLimit*10f).toInt()).coerceAtMost(90),
-      "Creating varied questions to fill the remaining ${remaining} slot(s) · ${selected.size}/$requested ready…",
+      "Creating new note-based questions · ${freshQuestions.size}/$requested ready…",
       actual=selected.size
      )
      val added=generateBatch(batchTypes,"fill")
@@ -286,7 +290,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      )
      return@withContext Result.failure()
     }
-    update("WORKING",94,"All $requested questions are ready. Verifying the source notes…",actual=selected.size)
+    update("WORKING",94,"New questions generated. Mixing them with unfinished and due revision questions…",actual=selected.size)
+    }
    }
 
    selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes,pendingQuestionIds)
