@@ -68,7 +68,8 @@ object QuestionSelector {
   bank:List<StudyQuestion>,
   requested:Int,
   now:Long=System.currentTimeMillis(),
-  enabledTypes:Set<String> = bank.map{it.type}.toSet()
+  enabledTypes:Set<String> = bank.map{it.type}.toSet(),
+  priorityIds:Set<Long> = emptySet()
  ):List<StudyQuestion>{
   if(bank.isEmpty()||requested<=0||enabledTypes.isEmpty())return emptyList()
 
@@ -90,7 +91,7 @@ object QuestionSelector {
    repeat(quota){
     val pool=remaining.filter{it.type==type}
     if(pool.isEmpty())return@repeat
-    chosen+=pickWeighted(pool,chosen,candidates,now)
+    chosen+=pickWeighted(pool,chosen,candidates,now,priorityIds)
     remaining.remove(chosen.last())
    }
   }
@@ -98,7 +99,7 @@ object QuestionSelector {
   // Reallocate unavailable format slots instead of returning a short quiz
   // while other enabled formats still have unused questions.
   while(chosen.size<requested&&remaining.isNotEmpty()){
-   val selected=pickWeighted(remaining,chosen,candidates,now)
+   val selected=pickWeighted(remaining,chosen,candidates,now,priorityIds)
    chosen+=selected
    remaining.remove(selected)
   }
@@ -109,12 +110,14 @@ object QuestionSelector {
   pool:List<StudyQuestion>,
   chosen:List<StudyQuestion>,
   bank:List<StudyQuestion>,
-  now:Long
+  now:Long,
+  priorityIds:Set<Long>
  ):StudyQuestion{
   val weighted=pool.map{question->
    val nearDuplicate=chosen.any{isSimilarQuestion(question.prompt,it.prompt)}
    val diversityPenalty=if(nearDuplicate)0.22 else 1.0
-   question to (weight(question,bank,now)*diversityPenalty)
+   val pendingBoost=if(question.id in priorityIds)4.5 else 1.0
+   question to (weight(question,bank,now)*diversityPenalty*pendingBoost)
   }
   val total=weighted.sumOf{it.second}
   if(total<=0.0)return pool.first()
@@ -178,8 +181,9 @@ object QuestionSelector {
   historicalQuestions:List<StudyQuestion>,
   freshGeneration:Boolean
  ):Boolean{
-  // Block repeated wording, while allowing new questions about the same source facts.
-  return (currentRevision+historicalQuestions).none{isSimilarQuestion(prompt,it.prompt)}
+  // Prevent repeated wording only inside the pack currently being assembled.
+  // Earlier prompts become eligible again through the rolling revision cycle.
+  return currentRevision.none{isSimilarQuestion(prompt,it.prompt)}
  }
 
  fun choices(json:String):List<String> = try{
