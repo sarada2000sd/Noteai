@@ -84,20 +84,38 @@ object QuestionSelector {
   val chosen=mutableListOf<StudyQuestion>()
   val remaining=candidates.toMutableList()
   val target=typeTargets(requested,enabledTypes)
+  val hasDirect=remaining.any{it.questionStyle!="application"}
+  val hasApplication=remaining.any{it.questionStyle=="application"}
 
-  // First meet the requested format mix. If a type has too few questions,
-  // the remaining slots are filled from other enabled formats below.
-  for((type,quota) in target){
-   repeat(quota){
-    val pool=remaining.filter{it.type==type}
-    if(pool.isEmpty())return@repeat
-    chosen+=pickWeighted(pool,chosen,candidates,now,priorityIds)
-    remaining.remove(chosen.last())
+  if(hasDirect&&hasApplication){
+   // Keep the intended 70/30 learning mix whenever both styles exist.
+   val applicationQuota=(requested*30+50)/100
+   val styleTargets=linkedMapOf("direct" to requested-applicationQuota,"application" to applicationQuota)
+   for((style,styleQuota) in styleTargets){
+    val styleTypeTargets=typeTargets(styleQuota,enabledTypes)
+    for((type,quota) in styleTypeTargets){
+     repeat(quota){
+      val pool=remaining.filter{it.type==type&&
+       (if(style=="direct")it.questionStyle!="application" else it.questionStyle=="application")}
+      if(pool.isEmpty())return@repeat
+      chosen+=pickWeighted(pool,chosen,candidates,now,priorityIds)
+      remaining.remove(chosen.last())
+     }
+    }
+   }
+  }else{
+   // Legacy question banks may contain only direct questions. Use their full pool.
+   for((type,quota) in target){
+    repeat(quota){
+     val pool=remaining.filter{it.type==type}
+     if(pool.isEmpty())return@repeat
+     chosen+=pickWeighted(pool,chosen,candidates,now,priorityIds)
+     remaining.remove(chosen.last())
+    }
    }
   }
 
-  // Reallocate unavailable format slots instead of returning a short quiz
-  // while other enabled formats still have unused questions.
+  // Reallocate unavailable style/type slots instead of returning a short quiz.
   while(chosen.size<requested&&remaining.isNotEmpty()){
    val selected=pickWeighted(remaining,chosen,candidates,now,priorityIds)
    chosen+=selected
