@@ -1260,10 +1260,12 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
  }
  val wrongCount=completedAnswers.size-correctCount
  val shake=remember(q?.id){Animatable(0f)}
+ val feedbackScroll=rememberScrollState()
+ val feedbackScope=rememberCoroutineScope()
  var showCelebration by remember(q?.id){mutableStateOf(false)}
  LaunchedEffect(q?.id){
   wordOrder.clear()
-  answers[q?.id]?.split(",")?.mapNotNull{it.toIntOrNull()}?.let{wordOrder.addAll(it)}
+  q?.let{answers[it.id]}?.split(",")?.mapNotNull{it.toIntOrNull()}?.let{wordOrder.addAll(it)}
  }
  LaunchedEffect(q?.id,answered,correct){
   if(answered&&!correct){
@@ -1288,7 +1290,9 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
      Text("  Saved",color=Yellow,fontWeight=FontWeight.SemiBold)
     }
     Spacer(Modifier.weight(1f))
-    Text("QUIZ IN PROGRESS",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.sp,color=Muted)
+    if(answered)TextButton(onClick={feedbackScope.launch{feedbackScroll.animateScrollTo(feedbackScroll.maxValue)}},contentPadding=PaddingValues(horizontal=5.dp,vertical=2.dp)){
+     Icon(Icons.Default.KeyboardArrowDown,null,tint=Yellow,modifier=Modifier.size(16.dp));Text("Note",fontSize=10.sp,color=Yellow)
+    }else Text("QUIZ IN PROGRESS",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.sp,color=Muted)
    }
    Row(Modifier.fillMaxWidth().padding(top=1.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
     Text("Question ${index+1} of ${questions.size}",fontSize=12.sp,color=Muted)
@@ -1312,7 +1316,7 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
    if(q!=null){
     val prompt=if(q.type=="word_order")"Reorder the words to form a correct sentence." else q.prompt
     Text(prompt,fontSize=promptSize,fontWeight=FontWeight.Bold,lineHeight=promptLine,maxLines=5,overflow=TextOverflow.Ellipsis,color=White,modifier=Modifier.fillMaxWidth().padding(bottom=if(compact)8.dp else 11.dp))
-    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())){
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(feedbackScroll)){
      if(q.type=="word_order"){
       Text("Your sentence",fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=Muted,modifier=Modifier.padding(bottom=5.dp))
       Surface(
@@ -1371,6 +1375,7 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
         val choiceColor=when{
          answered&&isCorrectChoice->Green
          answered&&selected&&!correct->Red
+         selected&&!answered->Yellow
          selected&&correct->Green
          else->Panel2
         }
