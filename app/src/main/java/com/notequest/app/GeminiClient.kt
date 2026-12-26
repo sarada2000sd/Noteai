@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 enum class AiTask(val key:String){IMAGE_READING("image_reading"),NOTE_ANALYSIS("note_analysis"),QUESTION_GENERATION("question_generation"),EXPLANATION("explanation")}
 
 data class NoteAnalysis(val title:String,val fullNote:String,val summary:String,val analysisCompleted:Boolean=true)
-data class GeneratedQuestion(val prompt:String,val choices:List<String>,val answer:String,val explanation:String,val sourceEvidence:String,val concept:String,val difficulty:String,val type:String,val sourceNoteId:Long)
+data class GeneratedQuestion(val prompt:String,val choices:List<String>,val answer:String,val explanation:String,val sourceEvidence:String,val concept:String,val difficulty:String,val type:String,val sourceNoteId:Long,val questionStyle:String="direct")
 
 class ModelRouter(context:Context){
  private val prefs=context.getSharedPreferences("ai_settings",Context.MODE_PRIVATE)
@@ -112,7 +112,8 @@ $raw"""
   enabledTypes:Set<String> = setOf("multiple_choice","true_false","fill_blank","word_order"),
   excludedPrompts:List<String> = emptyList(),
   requestedTypeCounts:Map<String,Int> = emptyMap(),
-  validSourceNoteIds:Set<Long> = setOf(noteId)
+  validSourceNoteIds:Set<Long> = setOf(noteId),
+  applicationRatio:Int=30
  ):Result<List<GeneratedQuestion>> = withContext(Dispatchers.IO){runCatching{
   val validTypes=setOf("multiple_choice","true_false","fill_blank","word_order")
   val explicitCounts=requestedTypeCounts.filter{it.key in validTypes&&it.value>0}
@@ -127,15 +128,22 @@ $raw"""
    if("word_order" in requestedTypes)append("- word_order: provide a short instruction in the question field (for example, 'Arrange the words to form a correct sentence.'). Put the sentence's individual words in a SHUFFLED choices array; answer is the correctly ordered complete sentence. Do not include the word list inside the question text.\n")
   }
   val targetPlan=targetCounts.entries.sortedBy{it.key}.joinToString("\n"){(type,amount)->"- $type: exactly $amount"}
+  val applicationTarget=(totalRequested*applicationRatio.coerceIn(0,100)+50)/100
+  val directTarget=totalRequested-applicationTarget
   val excludedJson=JSONArray(excludedPrompts.filter{it.isNotBlank()}.take(180)).toString()
   val validNoteIdList=validSourceNoteIds.ifEmpty{setOf(noteId)}.sorted()
   val prompt="""Create exactly $totalRequested high-quality study questions using ONLY the source text below.
-Return valid JSON only with {"questions":[{"question":"...","type":"one of the requested types","choices":["..."],"answer":"exact correct answer","explanation":"clear brief explanation grounded in source","sourceEvidence":"short exact phrase or sentence from the source that supports the answer","sourceNoteId":123,"concept":"internal concept tag","difficulty":"easy|medium|hard"}]}.
+Return valid JSON only with {"questions":[{"question":"...","type":"one of the requested types","questionStyle":"direct|application","choices":["..."],"answer":"exact correct answer","explanation":"clear brief explanation grounded in source","sourceEvidence":"short exact phrase or sentence from the source that supports the answer","sourceNoteId":123,"concept":"internal concept tag","difficulty":"easy|medium|hard"}]} .
 Enabled question types: ${requestedTypes.joinToString(", ")}.
 Required batch count by type:
 $targetPlan
 Question-type rules:
 $typeInstructions
+Question style mix:
+- Aim for $directTarget direct questions and $applicationTarget application questions in this batch (about 70% / 30%).
+- direct: test a fact, definition, rule, purpose, sequence, or explanation stated in the notes.
+- application: apply a rule or procedure from the notes to a new but closely related example. For language grammar, create a new sentence using the noted grammar rule. For mathematics or technical calculations, create a new exercise using the same method and only concepts/formulas taught in the notes.
+- Application questions must not introduce new theory, methods, formulas, grammar rules, or facts absent from the notes. If a safe new example cannot be created from the notes, use a direct question instead.
 General requirements:
 - Return exactly $totalRequested questions whenever the source contains enough evidence. Keep each explanation concise (one or two sentences) so the complete JSON response fits.
 - Follow the required batch count for each type. Do not replace a requested type with another type.
@@ -162,6 +170,7 @@ $text"""
    val q=o.optString("question").trim()
    val ans=o.optString("answer").trim()
    val type=o.optString("type","multiple_choice").lowercase()
+   val questionStyle=if(o.optString("questionStyle","direct").equals("application",true))"application" else "direct"
    val sourceNoteId=o.optLong("sourceNoteId",noteId)
    if(q.isBlank()||ans.isBlank()||type !in requestedTypes||sourceNoteId !in validNoteIdList)continue
    val choiceArray=o.optJSONArray("choices")?:JSONArray()
@@ -184,7 +193,7 @@ $text"""
    val normalizedEvidence=QuestionSelector.normalize(evidence)
    val normalizedSource=QuestionSelector.normalize(text)
    if(normalizedEvidence.length>=16&&!normalizedSource.contains(normalizedEvidence))continue
-   accepted.add(GeneratedQuestion(q,choices,ans,o.optString("explanation").ifBlank{"Review the related saved note."},evidence,o.optString("concept","general").ifBlank{"general"},o.optString("difficulty","medium").lowercase(),type,sourceNoteId))
+   accepted.add(GeneratedQuestion(q,choices,ans,o.optString("explanation").ifBlank{"Review the related saved note."},evidence,o.optString("concept","general").ifBlank{"general"},o.optString("difficulty","medium").lowercase(),type,sourceNoteId,questionStyle))
   }
   accepted
  }}
