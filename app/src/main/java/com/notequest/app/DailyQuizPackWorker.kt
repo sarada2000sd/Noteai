@@ -13,6 +13,11 @@ import org.json.JSONArray
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
+private fun readQuestionIds(json:String):List<Long> = try{
+ val array=JSONArray(json)
+ (0 until array.length()).map{array.optLong(it)}.filter{it>0L}
+}catch(_:Exception){emptyList()}
+
 fun noteSetFingerprint(notes:List<StudyNote>):String{
  val source=notes
   .filter{it.analysisComplete&&it.fullText.isNotBlank()}
@@ -103,10 +108,15 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
    val requested=pack.requestedCount.coerceIn(5,40)
    val allQuestions=dao.getQuestions(collectionId)
-   // New daily packs are generated from saved note text, never from the historical bank.
-   var revisionQuestions=QuestionSelector.freshPackQuestions(
-    allQuestions,dayKey,pack.revision,enabledTypes
-   ).distinctBy{QuestionSelector.normalize(it.prompt)}
+   // Rolling pool: all valid questions from every saved note remain eligible.
+   // Questions from unfinished earlier packs receive a strong priority boost.
+   val previousPacks=dao.getDailyQuizPacksForCollection(collectionId).filter{it.dayKey!=dayKey&&it.status=="READY"}
+   val completedQuestionIds=dao.getCompletedSessions(collectionId)
+    .flatMap{readQuestionIds(it.questionIdsJson)}.toSet()
+   val pendingQuestionIds=previousPacks.flatMap{readQuestionIds(it.questionIdsJson)}
+    .filter{it !in completedQuestionIds}.toSet()
+   var revisionQuestions=allQuestions.filter{it.type in enabledTypes}
+    .distinctBy{QuestionSelector.normalize(it.prompt)}
    val targets=QuestionSelector.typeTargets(requested,enabledTypes)
 
    fun typeDeficits():Map<String,Int>{
@@ -115,8 +125,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      .filterValues{it>0}
    }
 
-   var selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes)
-   if(selected.size<requested||typeDeficits().isNotEmpty()){
+   var selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes,pendingQuestionIds)
+   if(selected.size<requested){
     update(
      "WORKING",15,
      "Generating a completely new question set from all saved notes…",
@@ -144,9 +154,11 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      if(typeCounts.isEmpty())return 0
      val generationTargets=QuestionSelector.oversampleTargets(typeCounts,1)
      val batchCount=generationTargets.values.sum()
-     // Avoid all previously generated questions, not just prompts in today's pack.
-     val excludedPrompts=(allQuestions.map{it.prompt}+revisionQuestions.map{it.prompt})
-      .distinct().takeLast(180)
+     // Avoid duplicates only inside today's active pack revision.
+     // Earlier-day prompts are deliberately eligible again for revision.
+     val excludedPrompts=revisionQuestions
+      .filter{it.packDayKey==dayKey&&it.packRevision==pack.revision}
+      .map{it.prompt}.distinct().takeLast(180)
      val generated=client.generateQuestions(
       collectionId=collectionId,
       noteId=notes.last().id,
@@ -167,7 +179,9 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
       .filter{it.type in typeCounts.keys&&it.sourceNoteId in noteIds}
       .filter{candidate->
        QuestionSelector.isCandidatePromptAllowed(
-        candidate.prompt,revisionQuestions,allQuestions,true
+        candidate.prompt,
+        revisionQuestions.filter{it.packDayKey==dayKey&&it.packRevision==pack.revision},
+        emptyList(),true
        )
       }
       .map{q->
@@ -182,6 +196,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
         concept=q.concept,
         difficulty=q.difficulty,
         type=q.type,
+        questionStyle=q.questionStyle,
         packDayKey=dayKey,
         packRevision=pack.revision
        )
@@ -190,11 +205,10 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      if(additions.isEmpty())return 0
      dao.addQuestions(additions)
      val refreshedBank=dao.getQuestions(collectionId)
-     revisionQuestions=QuestionSelector.freshPackQuestions(
-      refreshedBank,dayKey,pack.revision,enabledTypes
-     ).distinctBy{QuestionSelector.normalize(it.prompt)}
+     revisionQuestions=refreshedBank.filter{it.type in enabledTypes}
+      .distinctBy{QuestionSelector.normalize(it.prompt)}
      selected=QuestionSelector.makePack(
-      revisionQuestions,requested,System.currentTimeMillis(),enabledTypes
+      revisionQuestions,requested,System.currentTimeMillis(),enabledTypes,pendingQuestionIds
      )
      return additions.size
     }
@@ -223,32 +237,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      if(added==0)consecutiveQuotaMisses++ else consecutiveQuotaMisses=0
     }
 
-    // Phase 2: every format selected by the user must appear at least once.
-    // Give each missing format independent retries so one difficult format
-    // cannot consume the retry budget for all other formats.
-    val coverageMisses=enabledTypes.associateWith{0}.toMutableMap()
-    var coverageAttempts=0
-    val coverageLimit=enabledTypes.size*3
-    while(
-     !QuestionSelector.hasEnabledTypeCoverage(selected,enabledTypes)&&
-      coverageAttempts<coverageLimit
-    ){
-     val counts=revisionQuestions.groupingBy{it.type}.eachCount()
-     val missing=enabledTypes.sorted().filter{
-      (counts[it]?:0)==0&&(coverageMisses[it]?:0)<3
-     }
-     if(missing.isEmpty())break
-     val type=missing.first()
-     coverageAttempts++
-     update(
-      "WORKING",
-      (66+(coverageAttempts.toFloat()/coverageLimit.coerceAtLeast(1)*12f).toInt()).coerceAtMost(80),
-      "Ensuring every selected question format is included · ${selected.size}/$requested ready…",
-      actual=selected.size
-     )
-     val added=generateBatch(mapOf(type to 1),"coverage")
-     if(added==0)coverageMisses[type]=(coverageMisses[type]?:0)+1
-    }
+    // A selected format with no valid source questions does not block the pack.
+    // Remaining slots are reallocated to other enabled formats.
 
     // Phase 3: fill any remaining slots by reallocating them to formats that
     // have already produced valid questions. The model may revisit a source
@@ -279,7 +269,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
      if(added==0)consecutiveFillMisses++ else consecutiveFillMisses=0
     }
 
-    if(selected.size!=requested||!QuestionSelector.hasEnabledTypeCoverage(selected,enabledTypes)){
+    if(selected.size!=requested){
      val formatDetails=targets.entries.joinToString(", "){(type,target)->
       val have=revisionQuestions.count{it.type==type}
       "$type $have/$target"
@@ -299,8 +289,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
     update("WORKING",94,"All $requested questions are ready. Verifying the source notes…",actual=selected.size)
    }
 
-   selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes)
-   if(selected.size!=requested||!QuestionSelector.hasEnabledTypeCoverage(selected,enabledTypes)){
+   selected=QuestionSelector.makePack(revisionQuestions,requested,System.currentTimeMillis(),enabledTypes,pendingQuestionIds)
+   if(selected.size!=requested){
     update(
      "FAILED",0,
      "Final validation found ${selected.size}/$requested questions. No incomplete pack was marked ready.",
@@ -317,7 +307,7 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
 
 
    val ids=JSONArray(selected.map{it.id}).toString()
-   update("READY",100,"Today's complete $requested-question pack contains newly generated questions from all ${notes.size} saved notes.",ids,requested)
+   update("READY",100,"Today's $requested-question rolling revision pack mixes unfinished questions with questions selected from all saved notes.",ids,requested)
    Result.success()
   }catch(cancelled:kotlinx.coroutines.CancellationException){
    throw cancelled
