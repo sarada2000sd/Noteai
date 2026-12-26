@@ -80,11 +80,11 @@ class QuestionSelectorTest {
   assertEquals(setOf("multiple_choice","true_false"),QuestionSelector.fallbackTypesForDeficits(targets,counts,enabled))
  }
 
- @Test fun newGenerationRejectsPromptsFromHistoricalPacks(){
+ @Test fun historicalPromptCanReturnInLaterRollingPacks(){
   val previous=question(2,"What is the purpose of the cooling system?","multiple_choice")
   val candidate="What is the purpose of the cooling system?"
-  assertFalse(QuestionSelector.isCandidatePromptAllowed(candidate,emptyList(),listOf(previous),true))
-  assertFalse(QuestionSelector.isCandidatePromptAllowed(candidate,emptyList(),listOf(previous),false))
+  assertTrue(QuestionSelector.isCandidatePromptAllowed(candidate,emptyList(),listOf(previous),true))
+  assertFalse(QuestionSelector.isCandidatePromptAllowed(candidate,listOf(previous),emptyList(),true))
  }
 
  @Test fun exactOrNearIdenticalPromptIsRejectedWithinCurrentPack(){
