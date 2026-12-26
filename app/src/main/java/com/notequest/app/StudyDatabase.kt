@@ -41,6 +41,7 @@ data class StudyQuestion(
  val concept:String,
  val difficulty:String,
  val type:String,
+ @ColumnInfo(defaultValue="'direct'") val questionStyle:String="direct",
  val createdAt:Long=System.currentTimeMillis(),
  val timesShown:Int=0,
  val timesCorrect:Int=0,
@@ -117,6 +118,7 @@ interface StudyDao {
  @Query("SELECT * FROM daily_quiz_packs WHERE dayKey=:dayKey") fun observeDailyQuizPacks(dayKey:String):Flow<List<DailyQuizPack>>
  @Query("SELECT * FROM daily_quiz_packs WHERE dayKey=:dayKey") suspend fun getDailyQuizPacks(dayKey:String):List<DailyQuizPack>
  @Query("SELECT * FROM daily_quiz_packs WHERE collectionId=:collectionId AND dayKey=:dayKey LIMIT 1") suspend fun getDailyQuizPack(collectionId:Long,dayKey:String):DailyQuizPack?
+ @Query("SELECT * FROM daily_quiz_packs WHERE collectionId=:collectionId ORDER BY dayKey DESC") suspend fun getDailyQuizPacksForCollection(collectionId:Long):List<DailyQuizPack>
  @Query("SELECT * FROM daily_quiz_packs WHERE collectionId=:collectionId ORDER BY dayKey DESC LIMIT 1") suspend fun getLatestDailyQuizPack(collectionId:Long):DailyQuizPack?
  @Query("DELETE FROM daily_quiz_packs WHERE collectionId=:collectionId AND dayKey=:dayKey") suspend fun deleteDailyQuizPack(collectionId:Long,dayKey:String)
  @Query("DELETE FROM daily_quiz_packs") suspend fun clearDailyQuizPacks()
@@ -141,7 +143,7 @@ interface StudyDao {
  @Insert suspend fun restoreSessions(items:List<QuizSession>)
 }
 
-@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class,DailyQuizPack::class],version=7,exportSchema=false)
+@Database(entities=[StudyCollection::class,StudyNote::class,StudyQuestion::class,QuizSession::class,DailyQuizPack::class],version=8,exportSchema=false)
 abstract class StudyDatabase:RoomDatabase(){
  abstract fun dao():StudyDao
  companion object{
@@ -180,9 +182,14 @@ abstract class StudyDatabase:RoomDatabase(){
     database.execSQL("ALTER TABLE daily_quiz_packs ADD COLUMN freshGeneration INTEGER NOT NULL DEFAULT 0")
    }
   }
+  private val MIGRATION_7_8=object:Migration(7,8){
+   override fun migrate(database:SupportSQLiteDatabase){
+    database.execSQL("ALTER TABLE questions ADD COLUMN questionStyle TEXT NOT NULL DEFAULT 'direct'")
+   }
+  }
   fun get(context:Context):StudyDatabase=INSTANCE?: synchronized(this){
    INSTANCE?:Room.databaseBuilder(context.applicationContext,StudyDatabase::class.java,"notequest.db")
-    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5,MIGRATION_5_6,MIGRATION_6_7)
+    .addMigrations(MIGRATION_1_2,MIGRATION_2_3,MIGRATION_3_4,MIGRATION_4_5,MIGRATION_5_6,MIGRATION_6_7,MIGRATION_7_8)
     .build().also{INSTANCE=it}
   }
  }
