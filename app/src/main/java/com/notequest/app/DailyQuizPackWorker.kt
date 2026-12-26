@@ -113,7 +113,8 @@ class DailyQuizPackWorker(context:Context,params:WorkerParameters):CoroutineWork
    val previousPacks=dao.getDailyQuizPacksForCollection(collectionId).filter{it.dayKey!=dayKey&&it.status=="READY"}
    val completedQuestionIds=dao.getCompletedSessions(collectionId)
     .flatMap{readQuestionIds(it.questionIdsJson)}.toSet()
-   val pendingQuestionIds=previousPacks.flatMap{readQuestionIds(it.questionIdsJson)}
+   val pendingQuestionIds=(previousPacks.flatMap{readQuestionIds(it.questionIdsJson)}+
+    allQuestions.filter{it.packDayKey==dayKey&&it.packRevision!=pack.revision}.map{it.id})
     .filter{it !in completedQuestionIds}.toSet()
    var revisionQuestions=allQuestions.filter{it.type in enabledTypes}
     .distinctBy{QuestionSelector.normalize(it.prompt)}
