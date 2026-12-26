@@ -13,9 +13,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.lazy.*
@@ -42,6 +44,7 @@ import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
@@ -348,7 +351,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
  val exportLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")){uri->
   if(uri!=null)scope.launch{
    runCatching{
-    val data=mapOf("schemaVersion" to 3,"collections" to dao.exportCollections(),"notes" to dao.exportNotes(),"questions" to dao.exportQuestions(),"sessions" to dao.exportSessions(),"dailyQuizPacks" to dao.exportDailyQuizPacks())
+    val data=mapOf("schemaVersion" to 4,"collections" to dao.exportCollections(),"notes" to dao.exportNotes(),"questions" to dao.exportQuestions(),"sessions" to dao.exportSessions(),"dailyQuizPacks" to dao.exportDailyQuizPacks())
     val json=Gson().toJson(data)
     withContext(Dispatchers.IO){activity.contentResolver.openOutputStream(uri)?.use{it.write(json.toByteArray())}?:error("Cannot create backup file.")}
    }.onSuccess{toast="Backup exported successfully."}.onFailure{toast="Backup failed: " + it.message}
@@ -367,7 +370,7 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
     val cs=Gson().fromJson<List<StudyCollection>>(root.getAsJsonArray("collections"),tc)?:emptyList()
     val ns=Gson().fromJson<List<StudyNote>>(root.getAsJsonArray("notes"),tn)?:emptyList()
     val qs=(Gson().fromJson<List<StudyQuestion>>(root.getAsJsonArray("questions"),tq)?:emptyList())
-     .map{it.copy(packDayKey=it.packDayKey.orEmpty())}
+     .map{it.copy(packDayKey=it.packDayKey.orEmpty(),questionStyle=it.questionStyle.orEmpty().ifBlank{"direct"})}
     val ss=Gson().fromJson<List<QuizSession>>(root.getAsJsonArray("sessions"),ts)?:emptyList()
     val ds=(root.getAsJsonArray("dailyQuizPacks")?.let{Gson().fromJson<List<DailyQuizPack>>(it,td)}?:emptyList())
      .map{it.copy(sourceFingerprint=it.sourceFingerprint.orEmpty())}
@@ -490,11 +493,8 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
   val ids=readLongArray(dailyPack.questionIdsJson)
   val pack=ids.mapNotNull{id->bank.firstOrNull{it.id==id}}
   val allowedTypes=collection.questionTypes.split(",").map{it.trim()}.filter{it.isNotBlank()}.toSet()
-  val quizQuestions=if(dailyPack.freshGeneration){
-   pack.filter{it.packDayKey==currentDay&&it.packRevision==dailyPack.revision}
-  }else{
-   pack.filter{it.type in allowedTypes}
-  }
+  // Daily packs now contain a rolling mix of pending and previously saved questions.
+  val quizQuestions=pack.filter{it.type in allowedTypes}
   if(ids.isEmpty()||quizQuestions.size!=ids.size||quizQuestions.size!=dailyPack.actualCount){
    dao.putDailyQuizPack(dailyPack.copy(
     status="FAILED",progress=0,actualCount=quizQuestions.size,
@@ -607,11 +607,11 @@ private fun NoteQuestApp(db:StudyDatabase,vault:LocalVault,router:ModelRouter,ac
       dailyPackCandidates.size,eligibleDailyCollections.size,dailyPackReadyCount,dailyPackProgress,dailyPackRunning,dailyPackFailure,
       quizMessage,{quizMessage=""},{buildTodayQuizPacks()},{collection->scope.launch{startQuiz(collection)}}
      )
-     "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,{newIndex->
+     "QuizRun"->QuizRunScreen(activeQuestions,answers,questionIndex,allNotes,{newIndex->
       questionIndex=newIndex
       scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),newIndex)}}
      },{scope.launch{activeSession?.let{s->dao.saveQuizProgress(s.id,JSONObject(answers.mapKeys{it.key.toString()}).toString(),questionIndex)}}},{scope.launch{submitQuiz()}})
-     "Results"->ResultsScreen(resultSessionForUi,resultQuestionsForUi,resultAnswersForUi,{page="Progress"})
+     "Results"->ResultsScreen(resultSessionForUi,resultQuestionsForUi,resultAnswersForUi,allNotes,{page="Progress"})
      "Progress"->ProgressScreen(completed,collections,noteCount,questionCountTotal,{session->selectedReviewSessionId=session.id;page="QuizReview"})
      "QuizReview"->QuizReviewScreen(
       completed.firstOrNull{it.id==selectedReviewSessionId},
@@ -1233,213 +1233,287 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
  questions:List<StudyQuestion>,
  answers:SnapshotStateMap<Long,String>,
  index:Int,
+ notes:List<StudyNote>,
  onIndex:(Int)->Unit,
  onSave:()->Unit,
  onSubmit:()->Unit
 ){
  val q=questions.getOrNull(index)
  val wordOrder=remember(q?.id){mutableStateListOf<Int>()}
+ val rawAnswer=q?.let{answers[it.id].orEmpty()}.orEmpty()
+ val wordChoices=q?.let{QuestionSelector.choices(it.choicesJson)}.orEmpty()
+ val answered=when(q?.type){
+  "word_order"->rawAnswer.split(",").mapNotNull{it.toIntOrNull()}.size==wordChoices.size&&wordChoices.isNotEmpty()
+  else->rawAnswer.isNotBlank()
+ }
+ val shownAnswer=q?.let{displayAnswer(it,rawAnswer)}.orEmpty()
+ val correct=answered&&q!=null&&QuestionSelector.normalize(shownAnswer)==QuestionSelector.normalize(q.correctAnswer)
+ val completedAnswers=questions.filter{question->
+  val raw=answers[question.id].orEmpty()
+  if(question.type=="word_order"){
+   val count=raw.split(",").mapNotNull{it.toIntOrNull()}.size
+   count==QuestionSelector.choices(question.choicesJson).size&&count>0
+  }else raw.isNotBlank()
+ }
+ val correctCount=completedAnswers.count{question->
+  QuestionSelector.normalize(displayAnswer(question,answers[question.id].orEmpty()))==QuestionSelector.normalize(question.correctAnswer)
+ }
+ val wrongCount=completedAnswers.size-correctCount
+ val shake=remember(q?.id){Animatable(0f)}
+ var showCelebration by remember(q?.id){mutableStateOf(false)}
+ LaunchedEffect(q?.id){
+  wordOrder.clear()
+  answers[q?.id]?.split(",")?.mapNotNull{it.toIntOrNull()}?.let{wordOrder.addAll(it)}
+ }
+ LaunchedEffect(q?.id,answered,correct){
+  if(answered&&!correct){
+   repeat(2){
+    shake.animateTo(8f,tween(45));shake.animateTo(-8f,tween(45))
+   }
+   shake.animateTo(0f,tween(55))
+  }else if(answered&&correct){
+   showCelebration=true
+   delay(500)
+   showCelebration=false
+  }
+ }
  BoxWithConstraints(Modifier.fillMaxSize()){
   val compact=maxHeight<700.dp
   val promptSize=if(compact)19.sp else 21.sp
   val promptLine=if(compact)24.sp else 27.sp
-  Column(
-   Modifier.fillMaxSize().padding(horizontal=16.dp,vertical=5.dp)
-  ){
-   Row(
-    Modifier.fillMaxWidth().heightIn(min=38.dp),
-    verticalAlignment=Alignment.CenterVertically
-   ){
+  Column(Modifier.fillMaxSize().padding(horizontal=16.dp,vertical=5.dp)){
+   Row(Modifier.fillMaxWidth().heightIn(min=36.dp),verticalAlignment=Alignment.CenterVertically){
     TextButton(onClick=onSave,contentPadding=PaddingValues(horizontal=7.dp,vertical=4.dp)){
-     Icon(Icons.Default.Save,null,tint=Yellow,modifier=Modifier.size(20.dp))
+     Icon(Icons.Default.Save,null,tint=Yellow,modifier=Modifier.size(19.dp))
      Text("  Saved",color=Yellow,fontWeight=FontWeight.SemiBold)
     }
     Spacer(Modifier.weight(1f))
     Text("QUIZ IN PROGRESS",fontSize=10.sp,fontWeight=FontWeight.Bold,letterSpacing=1.sp,color=Muted)
    }
-   Row(
-    Modifier.fillMaxWidth().padding(top=2.dp),
-    horizontalArrangement=Arrangement.SpaceBetween,
-    verticalAlignment=Alignment.CenterVertically
-   ){
+   Row(Modifier.fillMaxWidth().padding(top=1.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
     Text("Question ${index+1} of ${questions.size}",fontSize=12.sp,color=Muted)
-    Text("${(index+1)*100/questions.size.coerceAtLeast(1)}%",fontSize=12.sp,color=Yellow)
+    Row(horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically){
+     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)){
+      Icon(Icons.Default.CheckCircle,null,tint=Green,modifier=Modifier.size(15.dp))
+      Text(correctCount.toString(),fontSize=12.sp,color=Green,fontWeight=FontWeight.Bold)
+     }
+     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(3.dp)){
+      Icon(Icons.Default.Cancel,null,tint=Red,modifier=Modifier.size(15.dp))
+      Text(wrongCount.toString(),fontSize=12.sp,color=Red,fontWeight=FontWeight.Bold)
+     }
+     Text("${(index+1)*100/questions.size.coerceAtLeast(1)}%",fontSize=11.sp,color=Yellow)
+    }
    }
    LinearProgressIndicator(
     progress={(index+1).toFloat()/questions.size.coerceAtLeast(1)},
-    modifier=Modifier.fillMaxWidth().padding(top=7.dp,bottom=if(compact)10.dp else 14.dp),
+    modifier=Modifier.fillMaxWidth().padding(top=6.dp,bottom=if(compact)8.dp else 11.dp),
     color=Yellow,trackColor=Panel2
    )
    if(q!=null){
-    val prompt=if(q.type=="word_order")
-     "Reorder the words to form a correct sentence."
-    else q.prompt
-    Text(
-     prompt,
-     fontSize=promptSize,
-     fontWeight=FontWeight.Bold,
-     lineHeight=promptLine,
-     maxLines=5,
-     overflow=TextOverflow.Ellipsis,
-     color=White,
-     modifier=Modifier.fillMaxWidth().padding(bottom=if(compact)9.dp else 13.dp)
-    )
-    if(q.type=="word_order"){
-     val choices=QuestionSelector.choices(q.choicesJson)
-     LaunchedEffect(q.id){
-      wordOrder.clear()
-      answers[q.id]?.split(",")?.mapNotNull{it.toIntOrNull()}?.let{wordOrder.addAll(it)}
-     }
-     Text("Your sentence",fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=Muted,modifier=Modifier.padding(bottom=5.dp))
-     Surface(
-      modifier=Modifier.fillMaxWidth(),
-      shape=RoundedCornerShape(13.dp),
-      color=Panel2,
-      border=BorderStroke(1.dp,Yellow.copy(alpha=.25f))
-     ){
-      if(wordOrder.isEmpty()){
-       Box(Modifier.fillMaxWidth().defaultMinSize(minHeight=45.dp).padding(10.dp),contentAlignment=Alignment.CenterStart){
-        Text("Tap the words below to build your answer",fontSize=11.sp,color=Muted)
-       }
-      }else{
-       FlowRow(
-        modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=7.dp),
-        horizontalArrangement=Arrangement.spacedBy(6.dp),
-        verticalArrangement=Arrangement.spacedBy(5.dp)
-       ){
-        wordOrder.forEachIndexed{position,choiceIndex->
-         val word=choices.getOrElse(choiceIndex){""}
-         Surface(
-          onClick={
-           wordOrder.removeAt(position)
-           answers[q.id]=wordOrder.joinToString(",")
-           onSave()
-          },
-          shape=RoundedCornerShape(9.dp),
-          color=Yellow.copy(alpha=.16f),
-          border=BorderStroke(1.dp,Yellow.copy(alpha=.6f))
-         ){
-          Text(word,color=Yellow,fontSize=12.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(horizontal=9.dp,vertical=7.dp))
-         }
-        }
-       }
-      }
-     }
-     Row(
-      Modifier.fillMaxWidth().padding(top=if(compact)8.dp else 11.dp,bottom=5.dp),
-      verticalAlignment=Alignment.CenterVertically
-     ){
-      Text("Available words",fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=Muted)
-      Spacer(Modifier.weight(1f))
-      TextButton(
-       onClick={wordOrder.clear();answers.remove(q.id);onSave()},
-       enabled=wordOrder.isNotEmpty(),
-       contentPadding=PaddingValues(horizontal=5.dp,vertical=1.dp)
-      ){Text("Clear",fontSize=11.sp,color=Yellow)}
-     }
-     Surface(
-      modifier=Modifier.fillMaxWidth(),
-      shape=RoundedCornerShape(13.dp),
-      color=Panel,
-      border=BorderStroke(1.dp,Panel2)
-     ){
-      FlowRow(
-       modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=8.dp),
-       horizontalArrangement=Arrangement.spacedBy(6.dp),
-       verticalArrangement=Arrangement.spacedBy(6.dp)
+    val prompt=if(q.type=="word_order")"Reorder the words to form a correct sentence." else q.prompt
+    Text(prompt,fontSize=promptSize,fontWeight=FontWeight.Bold,lineHeight=promptLine,maxLines=5,overflow=TextOverflow.Ellipsis,color=White,modifier=Modifier.fillMaxWidth().padding(bottom=if(compact)8.dp else 11.dp))
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())){
+     if(q.type=="word_order"){
+      Text("Your sentence",fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=Muted,modifier=Modifier.padding(bottom=5.dp))
+      Surface(
+       modifier=Modifier.fillMaxWidth().offset(x=shake.value.dp),
+       shape=RoundedCornerShape(13.dp),
+       color=if(answered&&correct)Green.copy(alpha=.10f) else if(answered)Red.copy(alpha=.10f) else Panel2,
+       border=BorderStroke(1.dp,if(answered&&correct)Green else if(answered)Red else Yellow.copy(alpha=.25f))
       ){
-       choices.forEachIndexed{choiceIndex,word->
-        if(choiceIndex !in wordOrder){
-         Surface(
-          onClick={
-           wordOrder.add(choiceIndex)
-           answers[q.id]=wordOrder.joinToString(",")
-           onSave()
-          },
-          shape=RoundedCornerShape(9.dp),
-          color=Panel2,
-          border=BorderStroke(1.dp,Muted.copy(alpha=.23f)
-          )
-         ){
-          Text(word,color=White,fontSize=12.sp,fontWeight=FontWeight.Medium,modifier=Modifier.padding(horizontal=10.dp,vertical=7.dp))
+       if(wordOrder.isEmpty()){
+        Box(Modifier.fillMaxWidth().defaultMinSize(minHeight=48.dp).padding(10.dp),contentAlignment=Alignment.CenterStart){Text("Tap the words below to build your answer",fontSize=11.sp,color=Muted)}
+       }else{
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=7.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
+         wordOrder.forEachIndexed{position,choiceIndex->
+          val word=wordChoices.getOrElse(choiceIndex){""}
+          Surface(
+           onClick={if(!answered){wordOrder.removeAt(position);answers[q.id]=wordOrder.joinToString(",");onSave()}},
+           enabled=!answered,
+           shape=RoundedCornerShape(9.dp),
+           color=if(answered&&correct)Green.copy(alpha=.16f) else if(answered)Red.copy(alpha=.15f) else Yellow.copy(alpha=.16f),
+           border=BorderStroke(1.dp,if(answered&&correct)Green else if(answered)Red else Yellow.copy(alpha=.6f))
+          ){Text(word,color=if(answered&&correct)Green else if(answered)Red else Yellow,fontSize=12.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(horizontal=9.dp,vertical=7.dp))}
+         }
+        }
+       }
+      }
+      Row(Modifier.fillMaxWidth().padding(top=8.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically){
+       Text("Available words",fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=Muted)
+       Spacer(Modifier.weight(1f))
+       TextButton(onClick={wordOrder.clear();answers.remove(q.id);onSave()},enabled=!answered&&wordOrder.isNotEmpty(),contentPadding=PaddingValues(horizontal=5.dp,vertical=1.dp)){Text("Clear",fontSize=11.sp,color=Yellow)}
+      }
+      Surface(modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(13.dp),color=Panel,border=BorderStroke(1.dp,Panel2)){
+       FlowRow(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+        wordChoices.forEachIndexed{choiceIndex,word->
+         if(choiceIndex !in wordOrder){
+          Surface(
+           onClick={
+            if(!answered){
+             wordOrder.add(choiceIndex)
+             answers[q.id]=wordOrder.joinToString(",")
+             onSave()
+            }
+           },
+           enabled=!answered,
+           shape=RoundedCornerShape(9.dp),color=Panel2,border=BorderStroke(1.dp,Muted.copy(alpha=.23f))
+          ){Text(word,color=White,fontSize=12.sp,fontWeight=FontWeight.Medium,modifier=Modifier.padding(horizontal=10.dp,vertical=7.dp))}
+         }
+        }
+       }
+      }
+     }else{
+      val choices=QuestionSelector.choices(q.choicesJson)
+      Column(verticalArrangement=Arrangement.spacedBy(if(compact)6.dp else 8.dp)){
+       choices.forEachIndexed{choiceIndex,choice->
+        val selected=rawAnswer==choice
+        val isCorrectChoice=QuestionSelector.normalize(choice)==QuestionSelector.normalize(q.correctAnswer)
+        val choiceColor=when{
+         answered&&isCorrectChoice->Green
+         answered&&selected&&!correct->Red
+         selected&&correct->Green
+         else->Panel2
+        }
+        val choiceBackground=when{
+         answered&&isCorrectChoice->Green.copy(alpha=.13f)
+         answered&&selected&&!correct->Red.copy(alpha=.13f)
+         selected&&correct->Green.copy(alpha=.13f)
+         selected->Yellow.copy(alpha=.12f)
+         else->Panel
+        }
+        Surface(
+         onClick={if(!answered){answers[q.id]=choice;onSave()}},
+         enabled=!answered,
+         shape=RoundedCornerShape(13.dp),
+         color=choiceBackground,
+         border=BorderStroke(if(selected||answered&&isCorrectChoice)1.5.dp else 1.dp,if(selected||answered&&isCorrectChoice)choiceColor else Panel2),
+         modifier=Modifier.fillMaxWidth().defaultMinSize(minHeight=if(compact)46.dp else 50.dp).offset(x=if(answered&&selected&&!correct)shake.value.dp else 0.dp)
+        ){
+         Row(Modifier.padding(horizontal=12.dp,vertical=if(compact)8.dp else 10.dp),verticalAlignment=Alignment.CenterVertically){
+          Box(Modifier.size(24.dp).border(1.dp,choiceColor,CircleShape),contentAlignment=Alignment.Center){
+           Text(('A'.code+choiceIndex).toChar().toString(),fontSize=10.sp,color=choiceColor,fontWeight=FontWeight.Bold)
+          }
+          Text(choice,color=White,fontSize=13.sp,modifier=Modifier.padding(start=11.dp).weight(1f))
+          if(answered&&isCorrectChoice)Icon(Icons.Default.CheckCircle,null,tint=Green,modifier=Modifier.size(19.dp))
+          else if(answered&&selected&&!correct)Icon(Icons.Default.Cancel,null,tint=Red,modifier=Modifier.size(19.dp))
+          else if(selected)Icon(Icons.Default.RadioButtonChecked,null,tint=Yellow,modifier=Modifier.size(19.dp))
          }
         }
        }
       }
      }
-    }else{
-     val choices=QuestionSelector.choices(q.choicesJson)
-     Column(verticalArrangement=Arrangement.spacedBy(if(compact)6.dp else 8.dp)){
-      choices.forEachIndexed{choiceIndex,choice->
-       val selected=answers[q.id]==choice
-       Surface(
-        onClick={answers[q.id]=choice;onSave()},
-        shape=RoundedCornerShape(13.dp),
-        color=if(selected)Yellow.copy(alpha=.15f) else Panel,
-        border=BorderStroke(if(selected)1.5.dp else 1.dp,if(selected)Yellow else Panel2),
-        modifier=Modifier.fillMaxWidth().defaultMinSize(minHeight=if(compact)45.dp else 50.dp)
-       ){
-        Row(
-         Modifier.padding(horizontal=12.dp,vertical=if(compact)8.dp else 10.dp),
-         verticalAlignment=Alignment.CenterVertically
-        ){
-         Box(Modifier.size(24.dp).border(1.dp,if(selected)Yellow else Muted,CircleShape),contentAlignment=Alignment.Center){
-          Text(('A'.code+choiceIndex).toChar().toString(),fontSize=10.sp,color=if(selected)Yellow else Muted,fontWeight=FontWeight.Bold)
+     if(answered){
+      val note=notes.firstOrNull{it.id==q.noteId}
+      Card(
+       Modifier.fillMaxWidth().padding(top=12.dp,bottom=12.dp),
+       colors=CardDefaults.cardColors(containerColor=Panel2),
+       shape=RoundedCornerShape(15.dp)
+      ){
+       Column(Modifier.padding(13.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+        Row(verticalAlignment=Alignment.CenterVertically){
+         Icon(if(correct)Icons.Default.CheckCircle else Icons.Default.Cancel,null,tint=if(correct)Green else Red,modifier=Modifier.size(19.dp))
+         Text(if(correct)"Correct answer" else "Incorrect answer",fontWeight=FontWeight.Bold,fontSize=14.sp,color=if(correct)Green else Red,modifier=Modifier.padding(start=7.dp))
+        }
+        if(!correct){
+         Text("Your answer: $shownAnswer",fontSize=12.sp,color=Red)
+         Text("Correct answer: ${q.correctAnswer}",fontSize=12.sp,color=Green,fontWeight=FontWeight.SemiBold)
+        }
+        Text("Explanation",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+        Text(q.explanation,fontSize=12.sp,color=White,lineHeight=17.sp)
+        if(note!=null){
+         Divider(color=Muted.copy(alpha=.25f))
+         Text("Related note · ${note.title}",fontSize=11.sp,fontWeight=FontWeight.Bold,color=White)
+         if(q.sourceEvidence.isNotBlank()){
+          Text("Relevant passage",fontSize=10.sp,fontWeight=FontWeight.SemiBold,color=Muted)
+          Text(q.sourceEvidence,fontSize=12.sp,color=Yellow,lineHeight=17.sp)
          }
-         Text(choice,color=White,fontSize=13.sp,modifier=Modifier.padding(start=11.dp).weight(1f))
-         if(selected)Icon(Icons.Default.CheckCircle,null,tint=Yellow,modifier=Modifier.size(19.dp))
+         if(note.summary.isNotBlank())Text(note.summary,fontSize=11.sp,color=Muted,lineHeight=16.sp)
+        }else if(q.sourceEvidence.isNotBlank()){
+         Text("Note evidence",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+         Text(q.sourceEvidence,fontSize=12.sp,color=Yellow,lineHeight=17.sp)
         }
        }
       }
      }
     }
    }
-   Spacer(Modifier.weight(1f))
-   Row(
-    horizontalArrangement=Arrangement.spacedBy(9.dp),
-    modifier=Modifier.fillMaxWidth().padding(top=8.dp,bottom=8.dp)
-   ){
-    OutlinedButton(
-     onClick={onSave();onIndex((index-1).coerceAtLeast(0))},
-     enabled=index>0,
-     modifier=Modifier.weight(1f).height(48.dp),
-     shape=RoundedCornerShape(13.dp)
-    ){Text("Previous")}
+   Row(horizontalArrangement=Arrangement.spacedBy(9.dp),modifier=Modifier.fillMaxWidth().padding(top=8.dp,bottom=8.dp)){
+    OutlinedButton(onClick={onSave();onIndex((index-1).coerceAtLeast(0))},enabled=index>0,modifier=Modifier.weight(1f).height(48.dp),shape=RoundedCornerShape(13.dp)){Text("Previous")}
     if(index<questions.lastIndex){
-     Button(
-      onClick={onSave();onIndex(index+1)},
-      modifier=Modifier.weight(1f).height(48.dp),
-      colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),
-      shape=RoundedCornerShape(13.dp)
-     ){Text("Next",fontWeight=FontWeight.Bold)}
+     Button(onClick={showCelebration=false;onSave();onIndex(index+1)},enabled=answered,modifier=Modifier.weight(1f).height(48.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp)){Text("Next",fontWeight=FontWeight.Bold)}
     }else{
-     Button(
-      onClick=onSubmit,
-      modifier=Modifier.weight(1f).height(48.dp),
-      colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),
-      shape=RoundedCornerShape(13.dp)
-     ){Text("Submit quiz",fontWeight=FontWeight.Bold)}
+     Button(onClick=onSubmit,enabled=answered,modifier=Modifier.weight(1f).height(48.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp)){Text("Submit quiz",fontWeight=FontWeight.Bold)}
+    }
+   }
+  }
+  if(showCelebration)CelebrationBurst()
+ }
+}
+
+@Composable private fun CelebrationBurst(){
+ val progress=remember{Animatable(0f)}
+ LaunchedEffect(Unit){progress.animateTo(1f,tween(500))}
+ BoxWithConstraints(Modifier.fillMaxSize()){
+  val p=progress.value
+  listOf("🎊","❤️","👏").forEachIndexed{index,emoji->
+   val side=if(index==0)-1f else if(index==1)1f else 0f
+   Text(
+    emoji,fontSize=23.sp,
+    modifier=Modifier.align(Alignment.TopCenter)
+     .offset(x=(side*78f*(1f-p)).dp,y=(27f-30f*p).dp)
+     .graphicsLayer{alpha=1f-p;rotationZ=side*17f*(1f-p)}
+   )
+  }
+ }
+}
+
+
+@Composable private fun ResultsScreen(
+ session:QuizSession?,
+ questions:List<StudyQuestion>,
+ answers:Map<Long,String>,
+ notes:List<StudyNote>,
+ onProgress:()->Unit
+){
+ val score=session?.score?:0
+ val total=session?.total?:questions.size
+ Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
+  ScreenTitle("Quiz results","Review every answer and the note behind it.")
+  Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){
+   MiniMetric("$score/$total","Correct",Modifier.weight(1f))
+   MiniMetric((if(total>0)score*100/total else 0).toString()+"%","Accuracy",Modifier.weight(1f))
+   MiniMetric((total-score).toString(),"Incorrect",Modifier.weight(1f))
+  }
+  Button(onClick=onProgress,modifier=Modifier.fillMaxWidth().padding(top=12.dp,bottom=10.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp)){Text("View progress")}
+  LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=20.dp)){
+   items(questions,key={it.id}){q->
+    val raw=answers[q.id].orEmpty()
+    val user=displayAnswer(q,raw)
+    val correct=QuestionSelector.normalize(user)==QuestionSelector.normalize(q.correctAnswer)
+    val note=notes.firstOrNull{it.id==q.noteId}
+    Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(15.dp)){
+     Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+      Row(verticalAlignment=Alignment.CenterVertically){
+       Icon(if(correct)Icons.Default.CheckCircle else Icons.Default.Cancel,null,tint=if(correct)Green else Red,modifier=Modifier.size(18.dp))
+       Text(if(correct)"Correct" else "Incorrect",fontSize=12.sp,fontWeight=FontWeight.Bold,color=if(correct)Green else Red,modifier=Modifier.padding(start=6.dp))
+      }
+      Text(q.prompt,color=White,fontWeight=FontWeight.Bold,fontSize=14.sp,lineHeight=19.sp)
+      Text("Your answer: $user",fontSize=12.sp,color=if(correct)Green else Red)
+      Text("Correct answer: ${q.correctAnswer}",fontSize=12.sp,color=Green)
+      Text(q.explanation,fontSize=11.sp,color=Muted,lineHeight=16.sp)
+      if(note!=null){
+       Divider(color=Panel2)
+       Text("Related note · ${note.title}",fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=White)
+       if(q.sourceEvidence.isNotBlank())Text(q.sourceEvidence,fontSize=11.sp,color=Yellow,lineHeight=16.sp)
+       if(note.summary.isNotBlank())Text(note.summary,fontSize=10.sp,color=Muted,lineHeight=15.sp)
+      }
+     }
     }
    }
   }
  }
 }
 
-@Composable private fun ResultsScreen(session:QuizSession?,questions:List<StudyQuestion>,answers:Map<Long,String>,onProgress:()->Unit){
- val score=session?.score?:0;val total=session?.total?:questions.size
- Column(Modifier.fillMaxSize().padding(horizontal=20.dp)){
-  ScreenTitle("Quiz results","Your answers are ready to review.")
-  Row(horizontalArrangement=Arrangement.spacedBy(9.dp)){MiniMetric("$score/$total","Correct",Modifier.weight(1f));MiniMetric((if(total>0)score*100/total else 0).toString()+"%","Accuracy",Modifier.weight(1f));MiniMetric((total-score).toString(),"Incorrect",Modifier.weight(1f))}
-  Button(onClick=onProgress,modifier=Modifier.fillMaxWidth().padding(top=13.dp,bottom=12.dp),colors=ButtonDefaults.buttonColors(containerColor=Yellow,contentColor=Ink),shape=RoundedCornerShape(13.dp)){Text("View progress")}
-  Text("Review incorrect answers",fontSize=17.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(vertical=7.dp))
-  val wrong=questions.filter{q->val raw=answers[q.id].orEmpty();val actual=if(q.type=="word_order"){val words=QuestionSelector.choices(q.choicesJson);raw.split(",").mapNotNull{it.toIntOrNull()}.mapNotNull{words.getOrNull(it)}.joinToString(" ")}else raw;QuestionSelector.normalize(actual)!=QuestionSelector.normalize(q.correctAnswer)}
-  if(wrong.isEmpty())EmptyCard("Perfect score","You answered every question correctly.")
-  else LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=22.dp)){items(wrong,key={it.id}){q->
-   val raw=answers[q.id].orEmpty();val user=displayAnswer(q,raw)
-   Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp)){Column(Modifier.padding(15.dp)){Text(q.prompt,fontWeight=FontWeight.Bold,color=White);Text("Your answer: "+user,fontSize=12.sp,color=Red,modifier=Modifier.padding(top=9.dp));Text("Correct answer: "+q.correctAnswer,fontSize=12.sp,color=Green,modifier=Modifier.padding(top=5.dp));Text(q.explanation,fontSize=12.sp,color=Muted,modifier=Modifier.padding(top=8.dp));Text("Source evidence: "+q.sourceEvidence,fontSize=11.sp,color=Yellow,modifier=Modifier.padding(top=7.dp))}}
-  }}
- }
-}
 @Composable private fun ProgressScreen(
  sessions:List<QuizSession>,
  collections:List<StudyCollection>,
@@ -1505,13 +1579,8 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
  }
  val questions=readLongArray(session.questionIdsJson).mapNotNull{id->allQuestions.firstOrNull{it.id==id}}
  val answers=readAnswers(session.answersJson)
- val wrong=questions.filter{question->
-  val raw=answers[question.id].orEmpty()
-  val actual=if(question.type=="word_order"){
-   val words=QuestionSelector.choices(question.choicesJson)
-   raw.split(",").mapNotNull{it.toIntOrNull()}.mapNotNull{words.getOrNull(it)}.joinToString(" ")
-  }else raw
-  QuestionSelector.normalize(actual)!=QuestionSelector.normalize(question.correctAnswer)
+ val wrong=questions.count{question->
+  QuestionSelector.normalize(displayAnswer(question,answers[question.id].orEmpty()))!=QuestionSelector.normalize(question.correctAnswer)
  }
  Column(Modifier.fillMaxSize().padding(horizontal=18.dp)){
   Row(verticalAlignment=Alignment.CenterVertically){
@@ -1524,34 +1593,34 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
   Row(horizontalArrangement=Arrangement.spacedBy(8.dp),modifier=Modifier.padding(vertical=9.dp)){
    MiniMetric("${session.score}/${session.total}","Correct",Modifier.weight(1f))
    MiniMetric((if(session.total>0)session.score*100/session.total else 0).toString()+"%","Accuracy",Modifier.weight(1f))
-   MiniMetric(wrong.size.toString(),"Review",Modifier.weight(1f))
+   MiniMetric(wrong.toString(),"Incorrect",Modifier.weight(1f))
   }
-  if(wrong.isEmpty()){
-   EmptyCard("Perfect score","There are no incorrect answers in this quiz.")
-  }else{
-   Text("Incorrect answers",fontSize=17.sp,fontWeight=FontWeight.Bold,color=White,modifier=Modifier.padding(top=7.dp,bottom=8.dp))
-   LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=22.dp)){
-    items(wrong,key={it.id}){question->
-     val user=displayAnswer(question,answers[question.id].orEmpty())
-     val note=allNotes.firstOrNull{it.id==question.noteId}
-     Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth()){
-      Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
-       Text(question.prompt,color=White,fontWeight=FontWeight.Bold,fontSize=14.sp,lineHeight=20.sp)
-       Text("Your answer",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
-       Text(user,color=Red,fontSize=13.sp)
-       Text("Correct answer",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
-       Text(question.correctAnswer,color=Green,fontSize=13.sp)
-       Text("Explanation",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
-       Text(question.explanation,color=White,fontSize=12.sp,lineHeight=18.sp)
-       if(question.sourceEvidence.isNotBlank()){
-        Text("Source evidence",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
-        Text(question.sourceEvidence,color=Yellow,fontSize=11.sp,lineHeight=16.sp)
-       }
-       if(note!=null){
-        Divider(color=Panel2)
-        Text("From note: "+note.title,fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=White)
-        Text(note.summary.take(260),fontSize=11.sp,color=Muted,lineHeight=16.sp)
-       }
+  LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(9.dp),contentPadding=PaddingValues(bottom=22.dp)){
+   items(questions,key={it.id}){question->
+    val user=displayAnswer(question,answers[question.id].orEmpty())
+    val correct=QuestionSelector.normalize(user)==QuestionSelector.normalize(question.correctAnswer)
+    val note=allNotes.firstOrNull{it.id==question.noteId}
+    Card(colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(16.dp),modifier=Modifier.fillMaxWidth()){
+     Column(Modifier.padding(15.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+      Row(verticalAlignment=Alignment.CenterVertically){
+       Icon(if(correct)Icons.Default.CheckCircle else Icons.Default.Cancel,null,tint=if(correct)Green else Red,modifier=Modifier.size(18.dp))
+       Text(if(correct)"Correct" else "Incorrect",fontSize=11.sp,fontWeight=FontWeight.Bold,color=if(correct)Green else Red,modifier=Modifier.padding(start=6.dp))
+      }
+      Text(question.prompt,color=White,fontWeight=FontWeight.Bold,fontSize=14.sp,lineHeight=20.sp)
+      Text("Your answer",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+      Text(user,color=if(correct)Green else Red,fontSize=13.sp)
+      Text("Correct answer",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+      Text(question.correctAnswer,color=Green,fontSize=13.sp)
+      Text("Explanation",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+      Text(question.explanation,color=White,fontSize=12.sp,lineHeight=18.sp)
+      if(question.sourceEvidence.isNotBlank()){
+       Text("Source evidence",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+       Text(question.sourceEvidence,color=Yellow,fontSize=11.sp,lineHeight=16.sp)
+      }
+      if(note!=null){
+       Divider(color=Panel2)
+       Text("From note: "+note.title,fontSize=11.sp,fontWeight=FontWeight.SemiBold,color=White)
+       Text(note.summary,fontSize=11.sp,color=Muted,lineHeight=16.sp)
       }
      }
     }
