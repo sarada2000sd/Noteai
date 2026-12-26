@@ -1264,6 +1264,7 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
  val feedbackScope=rememberCoroutineScope()
  var showCelebration by remember(q?.id){mutableStateOf(false)}
  LaunchedEffect(q?.id){
+  feedbackScroll.scrollTo(0)
   wordOrder.clear()
   q?.let{answers[it.id]}?.split(",")?.mapNotNull{it.toIntOrNull()}?.let{wordOrder.addAll(it)}
  }
@@ -1535,6 +1536,23 @@ private fun formatNoteDate(timestamp:Long):String=runCatching{
    MiniMetric("$accuracy%","Accuracy",Modifier.weight(1f))
    MiniMetric(sessions.size.toString(),"Quizzes",Modifier.weight(1f))
    MiniMetric(correct.toString(),"Correct",Modifier.weight(1f))
+  }
+  val latest=sessions.firstOrNull()
+  if(latest!=null){
+   val latestName=collections.firstOrNull{it.id==latest.collectionId}?.name?:"Study collection"
+   Card(Modifier.fillMaxWidth().padding(top=12.dp),colors=CardDefaults.cardColors(containerColor=Panel2),shape=RoundedCornerShape(16.dp)){
+    Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+     Column(Modifier.weight(1f)){
+      Text("Latest quiz",fontSize=10.sp,fontWeight=FontWeight.Bold,color=Muted)
+      Text(latestName,fontSize=13.sp,fontWeight=FontWeight.SemiBold,color=White,modifier=Modifier.padding(top=3.dp))
+      Text(formatNoteDate(latest.submittedAt),fontSize=10.sp,color=Muted,modifier=Modifier.padding(top=2.dp))
+     }
+     Column(horizontalAlignment=Alignment.End){
+      Text("${latest.score}/${latest.total}",fontSize=21.sp,fontWeight=FontWeight.Bold,color=Yellow)
+      Text((if(latest.total>0)latest.score*100/latest.total else 0).toString()+"%",fontSize=11.sp,color=Muted)
+     }
+    }
+   }
   }
   Card(Modifier.fillMaxWidth().padding(top=14.dp),colors=CardDefaults.cardColors(containerColor=Panel),shape=RoundedCornerShape(18.dp)){
    Column(Modifier.padding(16.dp)){
